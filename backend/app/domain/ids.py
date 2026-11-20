@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, TypeGuard
 
-from pydantic import StringConstraints
+from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 
 UUID_PATTERN = (
@@ -24,3 +24,13 @@ ArtifactId = Annotated[str, StringConstraints(pattern=UUID_PATTERN)]
 ModelProfileId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 ToolCallId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 MessageId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+_TOOL_CALL_ID = TypeAdapter(ToolCallId)
+
+
+def is_tool_call_id(value: str | None) -> TypeGuard[str]:
+    """A provider ID must round-trip unchanged through the public call/return contract."""
+    try:
+        return _TOOL_CALL_ID.validate_python(value) == value
+    except ValidationError:
+        return False

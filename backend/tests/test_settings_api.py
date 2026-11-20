@@ -118,7 +118,7 @@ def test_runtime_snapshot_is_nested_and_serialized_without_credentials(tmp_path:
         detail = wait_for_run(client, start_run(client, plan))
         assert detail["environment"]["execution"]["goal_max_failures"] == 10
         assert "max_cycles_by_task_type" not in detail["environment"]
-        assert detail["environment"]["execution_protocol_version"] == "12"
+        assert detail["environment"]["execution_protocol_version"] == "13"
 
 
 @pytest.mark.parametrize("operation", ["pre_planning", "pre_running"])
@@ -147,12 +147,13 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
 
         async def exercise() -> None:
             entered, release = asyncio.Event(), asyncio.Event()
-            requests: list[tuple[str, str, int]] = []
+            requests: list[tuple[str, str, int, bool]] = []
 
             async def respond(request: httpx.Request) -> httpx.Response:
                 request_body = json.loads(request.content)
                 task_context = json.loads(request_body["messages"][1]["content"])
-                requests.append((request.headers["authorization"], request_body["model"], task_context["max_cycles"]))
+                requests.append((request.headers["authorization"], request_body["model"], task_context["max_cycles"],
+                                 request_body["parallel_tool_calls"]))
                 if len(requests) == 1:
                     entered.set()
                     await release.wait()
@@ -171,7 +172,8 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
                 monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=model_http))
                 model_patch.setattr(llm, "create_model_client", create_model_client)
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
-                    async def save_model(model_id: str, token: str, failures: int, cycle_limits: dict[str, int]) -> None:
+                    async def save_model(model_id: str, token: str, failures: int, cycle_limits: dict[str, int],
+                                         *, tool_limit: int, repeatable_tools: list[str]) -> None:
                         current = (await api.get("/api/settings")).json()
                         draft = current["settings"]
                         profile = draft["llm"]["profiles"][0]
@@ -180,22 +182,27 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
                         draft["llm"].update(planning_model_id=model_id, execution_model_id=model_id)
                         draft["execution"]["goal_max_failures"] = failures
                         draft["execution"]["max_cycles_by_task_type"] = cycle_limits
+                        draft["execution"].update(max_tool_calls_per_round=tool_limit, repeatable_tools=repeatable_tools)
                         response = await api.put("/api/settings", json={"version": current["version"], "settings": draft})
                         assert response.status_code == 200, response.text
 
-                    await save_model("old-model", "old-run-token", 10, {"act": 4, "judge": 3, "goal": 2})
+                    await save_model("old-model", "old-run-token", 10, {"act": 4, "judge": 3, "goal": 2},
+                                     tool_limit=1, repeatable_tools=[])
                     first = await container.run_service.start(test_case_id=plan["test_case_id"], test_plan_id=plan["id"], assumptions_confirmed=True, selected_columns=container.capabilities.preview.columns)
                     work = container.run_service._work
                     assert work is not None and work.task is not None
                     try:
                         await asyncio.wait_for(entered.wait(), 5)
-                        await save_model("new-model", "new-run-token", 2, {"act": 1, "judge": 2, "goal": 3})
+                        await save_model("new-model", "new-run-token", 2, {"act": 1, "judge": 2, "goal": 3},
+                                         tool_limit=3, repeatable_tools=["fixture_inspect"])
                     finally:
                         release.set()
                     await asyncio.wait_for(work.task, 10)
                     old_report = (await api.get(f"/api/runs/{first.id}")).json()
                     assert old_report["detail"]["run"]["verdict"] == "PASS"
                     assert old_report["detail"]["environment"]["execution"]["goal_max_failures"] == 10
+                    assert old_report["detail"]["environment"]["execution"]["max_tool_calls_per_round"] == 1
+                    assert old_report["detail"]["environment"]["execution"]["repeatable_tools"] == []
                     assert old_report["detail"]["environment"]["execution_model"]["id"] == "old-model"
                     assert old_report["detail"]["environment"]["execution_model"]["mode"] == "real"
                     assert "old-run-token" not in json.dumps(old_report)
@@ -211,10 +218,12 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
                     await asyncio.wait_for(next_work.task, 10)
                     new_report = (await api.get(f"/api/runs/{second.id}")).json()
                     assert new_report["detail"]["environment"]["execution"]["goal_max_failures"] == 2
+                    assert new_report["detail"]["environment"]["execution"]["max_tool_calls_per_round"] == 3
+                    assert new_report["detail"]["environment"]["execution"]["repeatable_tools"] == ["fixture_inspect"]
                     assert "new-run-token" not in json.dumps(new_report)
                     assert requests == [
-                        ("Bearer old-run-token", "old-model", 4), ("Bearer old-run-token", "old-model", 3),
-                        ("Bearer new-run-token", "new-model", 1), ("Bearer new-run-token", "new-model", 2),
+                        ("Bearer old-run-token", "old-model", 4, False), ("Bearer old-run-token", "old-model", 3, False),
+                        ("Bearer new-run-token", "new-model", 1, True), ("Bearer new-run-token", "new-model", 2, True),
                     ]
 
         assert client.portal is not None

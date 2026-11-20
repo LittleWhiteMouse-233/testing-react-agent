@@ -71,6 +71,7 @@ def task_runtime() -> _TaskRuntime:
 def initial_tool_state() -> TaskAgentGraphState:
     return {
         "messages": [AIMessage(content="", tool_calls=[{"name": "observe", "args": {}, "id": "call"}])],
+        "tool_results": [],
         "cycle_count": 1, "model_response_attempt": 1, "completion": None, "route": "tools",
     }
 
@@ -90,7 +91,7 @@ async def test_finish_tool_receipt_preserves_only_effective_submitted_memory(mem
 async def test_message_publication_contract_is_checked_during_build(
     task_runtime: _TaskRuntime, monkeypatch: pytest.MonkeyPatch, declaration_change: str,
 ) -> None:
-    declared_nodes = frozenset({"initialize", "cycle_guard", "model", "validate", "announce_tool", "after_tools"})
+    declared_nodes = frozenset({"initialize", "cycle_guard", "model", "validate", "announce_tools", "after_tools"})
     declared_nodes = (declared_nodes - {"initialize"} if declaration_change == "missing"
                       else declared_nodes | {"unexpected"})
     monkeypatch.setattr(task_agent, "MESSAGE_PUBLISHING_NODES", declared_nodes, raising=False)
@@ -147,7 +148,7 @@ async def test_executor_captures_completion_independently_and_waits_for_stream_e
     graph.add_edge("completion_only", "model")
     graph.add_edge("model", END)
     initial_state: TaskAgentGraphState = {
-        "messages": [], "cycle_count": 0, "model_response_attempt": 0, "completion": None, "route": "model",
+        "messages": [], "tool_results": [], "cycle_count": 0, "model_response_attempt": 0, "completion": None, "route": "model",
     }
     factory = create_autospec(TaskAgentFactory, instance=True)
     checkpointer = InMemorySaver()
@@ -222,11 +223,11 @@ async def test_cancellation_at_model_or_event_boundary_prevents_further_calls(
                 final_state = part["data"]
                 continue
             event = part["data"]
-            if isinstance(event, ToolCallEvent):
-                tool_phases.append(event.type)
+            if isinstance(event, list):
+                tool_phases.extend(tool_event.type for tool_event in event if isinstance(tool_event, ToolCallEvent))
             if ((boundary == "cycle_start" and isinstance(event, CycleStartedEvent))
                     or (boundary == "invalid_response" and isinstance(event, MessageValidationFailedEvent))
-                    or (boundary == "tool_start" and isinstance(event, ToolCallEvent))):
+                    or (boundary == "tool_start" and "tool.started" in tool_phases)):
                 task_runtime.run_cancellation_event.set()
     assert final_state is not None and final_state["completion"] is not None
     assert final_state["completion"].status.value == "cancelled"
@@ -240,8 +241,9 @@ async def test_cancellation_at_model_or_event_boundary_prevents_further_calls(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sibling_times_out", [False, True])
 async def test_native_timeout_returns_to_model_without_waiting_for_late_result(
-    task_runtime: _TaskRuntime, monkeypatch: pytest.MonkeyPatch,
+    task_runtime: _TaskRuntime, monkeypatch: pytest.MonkeyPatch, sibling_times_out: bool,
 ) -> None:
     interrupted, release, finished = (asyncio.Event() for _ in range(3))
     calls = 0
@@ -259,7 +261,13 @@ async def test_native_timeout_returns_to_model_without_waiting_for_late_result(
             finished.set()
         raise AssertionError("Observation cannot finish before cancellation")
 
-    model = ScriptedChatModelClient(build_model_profile(), turns=[tool_turn(1, "observe"), finish_turn(2, "blocked")])
+    async def sibling_observation() -> str:
+        if sibling_times_out:
+            await asyncio.Event().wait()
+        return "other call succeeded"
+
+    calls_in_round = [*tool_turn(1, "observe").tool_calls, *tool_turn(2, "sibling_observation").tool_calls]
+    model = ScriptedChatModelClient(build_model_profile(), turns=[AIMessage(content="", tool_calls=calls_in_round), finish_turn(3, "blocked")])
     install_model_client(monkeypatch, model)
     factory = TaskAgentFactory(
         artifacts=task_runtime.runtime_context.artifacts,
@@ -268,9 +276,10 @@ async def test_native_timeout_returns_to_model_without_waiting_for_late_result(
     graph, initial_state, runtime_context = await factory.build(
         build_params=TaskAgentBuildParams(
             task_context=task_runtime.runtime_context.task_context,
-            tools=(StructuredTool.from_function(coroutine=observe, description="Observe target"), *TASK_AGENT_TOOLS),
+            tools=(StructuredTool.from_function(coroutine=observe, description="Observe target"),
+                   StructuredTool.from_function(coroutine=sibling_observation, description="Observe independently"), *TASK_AGENT_TOOLS),
             capability_catalog=CapabilityCatalog[CapabilityColumnSnapshot](tool_catalog=ToolCatalogSnapshot(tools=[]), resource_catalog=ResourceCatalogSnapshot(), columns=[]),
-            model_profile=model.profile_snapshot, execution=build_execution_settings(tool_call_timeout_seconds=0.05, image_history_rounds=1),
+            model_profile=model.profile_snapshot, execution=build_execution_settings(tool_call_timeout_seconds=0.05, max_tool_calls_per_round=2),
         ),
         run_cancellation_event=task_runtime.run_cancellation_event, checkpointer=None,
     )
@@ -279,9 +288,13 @@ async def test_native_timeout_returns_to_model_without_waiting_for_late_result(
             final_state = await asyncio.wait_for(graph.ainvoke(initial_state, context=runtime_context), 5)
         assert interrupted.is_set() and not finished.is_set()
         assert calls == 1
-        returned = next(message for message in model.invocations[1] if isinstance(message, ToolMessage))
-        assert returned.tool_call_id == "call-1" and returned.status == "error"
-        assert "unconfirmed" in returned.text
+        first, sibling = [message for message in model.invocations[1] if isinstance(message, ToolMessage)]
+        assert first.tool_call_id == "call-1" and first.status == "error" and "unconfirmed" in first.text
+        assert sibling.tool_call_id == "call-2"
+        if sibling_times_out:
+            assert sibling.status == "error" and "unconfirmed" in sibling.text
+        else:
+            assert sibling.status == "success" and sibling.text == "other call succeeded"
         assert final_state["cycle_count"] == 2
         assert final_state["completion"].status.value == "blocked"
         assert "LATE RESULT" not in str(final_state["messages"])
@@ -379,9 +392,11 @@ async def test_invalid_structured_result_is_terminal_and_keeps_message_identity(
     original = ToolMessage(id="return", content="Observed text", tool_call_id="call",
                            artifact={"structured_content": {"invalid": object()}})
     state = initial_tool_state()
-    state["messages"].append(original)
+    state["tool_results"].append(original)
     if cancelled:
         task_runtime.run_cancellation_event.set()
+    update = await task_runtime.after_tools(state, [].append)
+    assert update["messages"] == []
     with pytest.raises(ToolCallError, match="processing failed"):
-        await task_runtime.after_tools(state, [].append)
+        await task_runtime.cycle_guard(state, [].append)
     assert original.status == "success" and original.artifact is not None

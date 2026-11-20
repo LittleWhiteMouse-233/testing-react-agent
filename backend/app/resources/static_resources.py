@@ -295,5 +295,5 @@ class SkillResourceProvider:
     def build_resource_tools(self) -> tuple[BaseTool, ...]:
         return tuple(StructuredTool.from_function(coroutine=handler, handle_tool_error=True,
                                                   response_format="content" if handler == self.list_resources else "content_and_artifact",
-                                                  metadata={"tool_source": "builtin:skill"})
+                                                  metadata={"tool_source": "builtin:skill", "repeatable": True})
                      for handler in (self.load_skill, self.read_resource, self.list_resources))

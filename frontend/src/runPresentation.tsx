@@ -125,11 +125,11 @@ export function RunEventContent({ stored, collapseImages = false }: { stored: St
         : collapseImages ? <details key={index} className="message-block image-block"><summary>图片 <span className="mono">{block.artifact_id}</span></summary>
           <Image width={180} src={artifactUrl(block.artifact_id)} fallback={imageUnavailableUrl} alt={`图片 ${block.artifact_id}`} />
         </details> : <Image key={index} width={180} src={artifactUrl(block.artifact_id)} fallback={imageUnavailableUrl} alt={`图片 ${block.artifact_id}`} />)}
-      {message.role === "ai" && message.tool_calls.map((call) => <details className="tool-call" key={call.id}>
-        <summary>{call.name} <span className="mono">{call.id}</span></summary><pre>{JSON.stringify(call.arguments, null, 2)}</pre>
+      {message.role === "ai" && message.tool_calls.map((call, index) => <details className="tool-call" key={index}>
+        <summary>{call.name || "缺少工具名称"} <span className="mono">{call.id || "缺少调用 ID"}</span></summary><pre>{JSON.stringify(call.arguments, null, 2)}</pre>
       </details>)}
       {message.role === "ai" && message.invalid_tool_calls.map((call, index) => <div className="error-text" key={index}>
-        <MessageText text={`无效调用 · ${call.name} · ${call.error}\n${call.arguments}`} />
+        <MessageText text={`无效调用 · ${call.name || "缺少工具名称"} · ${call.id || "缺少调用 ID"} · ${call.error}\n${call.arguments}`} />
       </div>)}
     </div>;
   }

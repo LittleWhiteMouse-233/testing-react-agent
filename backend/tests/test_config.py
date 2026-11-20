@@ -214,7 +214,7 @@ def test_cycle_limits_are_complete_and_bounded(tmp_path: Path, cycle_limits: dic
 @pytest.mark.parametrize("parameter, value", [
     ("goal_max_failures", 0), ("image_history_rounds", 0),
     ("tool_call_timeout_seconds", 0), ("model_call_max_attempts", 0),
-    ("model_response_max_attempts", 11),
+    ("model_response_max_attempts", 11), ("max_tool_calls_per_round", 0),
 ])
 def test_execution_parameters_reject_invalid_values(tmp_path: Path, parameter: str, value: int) -> None:
     configuration = app_config_values(tmp_path, execution={parameter: value})

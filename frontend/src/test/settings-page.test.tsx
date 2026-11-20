@@ -29,7 +29,9 @@ const schema = {
         tool_call_timeout_seconds: { type: "number", exclusiveMinimum: 0, title: "规划工具交互超时" }
       } },
     execution: { type: "object", title: "执行参数", "x-requires-restart": false,
-      required: ["goal_max_failures"], properties: {
+      required: ["goal_max_failures", "max_tool_calls_per_round", "repeatable_tools"], properties: {
+        max_tool_calls_per_round: { type: "integer", minimum: 1, title: "每轮工具调用上限" },
+        repeatable_tools: { type: "array", title: "同轮可重复的 MCP 工具", items: { type: "string", minLength: 1, title: "工具名称" } },
         goal_max_failures: { type: "integer", minimum: 1, title: "Goal 累计失败上限", description: "失败次数" }
       } },
     llm: { type: "object", title: "模型设置", "x-requires-restart": false, required: ["profiles", "planning_model_id", "execution_model_id"], properties: {
@@ -45,7 +47,7 @@ const schema = {
 
 function settingsResponse(version = "version-1", restartRequired = false) {
   return { version, restart_required: restartRequired, settings_schema: schema, settings: {
-    data_dir: "./data", cors_origins: ["http://localhost:5173"], execution: { goal_max_failures: 10 },
+    data_dir: "./data", cors_origins: ["http://localhost:5173"], execution: { goal_max_failures: 10, max_tool_calls_per_round: 1, repeatable_tools: [] as string[] },
     capability_discovery_timeout_seconds: 120,
     planning: { max_cycles: 20, model_response_max_attempts: 3, model_call_max_attempts: 3, tool_call_timeout_seconds: 120 }, llm: {
       profiles: [{ id: "model-a", api_key_configured: true }], planning_model_id: "model-a", execution_model_id: "model-a"
@@ -132,11 +134,14 @@ it("saves planning limits and directory discovery timeout independently", async 
   fireEvent.change(screen.getByLabelText("规划模型传输尝试次数"), { target: { value: "4" } });
   fireEvent.change(screen.getByLabelText("规划工具交互超时"), { target: { value: "80" } });
   fireEvent.change(screen.getByLabelText("能力目录发现超时（秒）"), { target: { value: "45" } });
+  fireEvent.change(screen.getByLabelText("每轮工具调用上限"), { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", { name: "新增同轮可重复的 MCP 工具" }));
+  fireEvent.change(screen.getByLabelText("工具名称"), { target: { value: "fixture_inspect" } });
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]?.body.planning).toEqual({ max_cycles: 12, model_response_max_attempts: 2, model_call_max_attempts: 4, tool_call_timeout_seconds: 80 });
   expect(requests[0]?.body.capability_discovery_timeout_seconds).toBe(45);
-  expect(requests[0]?.body.execution).toEqual({ goal_max_failures: 10 });
+  expect(requests[0]?.body.execution).toEqual({ goal_max_failures: 10, max_tool_calls_per_round: 4, repeatable_tools: ["fixture_inspect"] });
 });
 
 it("keeps the draft on version conflict and maps backend field errors", async () => {

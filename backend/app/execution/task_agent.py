@@ -3,14 +3,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from operator import add
+from typing import Annotated, Any, Literal, cast
 
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
+    RemoveMessage,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -24,7 +27,7 @@ from langgraph.graph.message import Messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, ToolRuntime
 from langgraph.prebuilt.tool_node import ToolCallRequest
-from langgraph.types import Command, RetryPolicy, StreamWriter
+from langgraph.types import Command, Overwrite, RetryPolicy, Send, StreamWriter
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from app.domain.errors import (
@@ -39,7 +42,7 @@ from app.domain.execution import (
     TaskRunStatus,
 )
 from app.domain.resources import LLMProfileSettings, CapabilityCatalog, CapabilityColumnSnapshot, ResourceDefinitionSnapshot, top_level_skills
-from app.domain.ids import ArtifactId, TaskRunId, TestRunId
+from app.domain.ids import ArtifactId, TaskRunId, TestRunId, is_tool_call_id
 from app.domain.planning import TestTask, TestTaskType
 from app.llm import ModelContextWindow, ModelImageWindow
 from app.artifacts import ArtifactStore
@@ -50,11 +53,13 @@ from app.resources.prompts import PromptCatalog, PromptDefinition
 
 _JSON_VALUE = TypeAdapter(JsonValue)
 MESSAGE_PUBLISHING_NODES = frozenset({
-    "initialize", "cycle_guard", "model", "validate", "announce_tool", "after_tools",
+    "initialize", "cycle_guard", "model", "validate", "announce_tools", "after_tools",
 })
 
 
 class TaskAgentGraphState(MessagesState):
+    # ToolNode writes raw returns here until their images and request order are resolved.
+    tool_results: Annotated[list[ToolMessage], add]
     cycle_count: int
     model_response_attempt: int
     completion: TaskAgentCompletion | None
@@ -141,7 +146,7 @@ async def read_image_artifact(
 
 
 read_image_artifact.handle_tool_error = True
-read_image_artifact.metadata = {"tool_source": "builtin:task_agent"}
+read_image_artifact.metadata = {"tool_source": "builtin:task_agent", "repeatable": True}
 TASK_AGENT_TOOLS = (read_image_artifact, finish_task)
 
 
@@ -189,23 +194,24 @@ class TaskAgentFactory:
             max_attempts=runtime_context.execution.model_call_max_attempts, jitter=False, retry_on=should_retry_model_call,
         ))
         graph.add_node("validate", runtime.validate_message)
-        graph.add_node("announce_tool", runtime.announce_tool)
+        graph.add_node("announce_tools", runtime.announce_tools)
         nodes_before_tools = set(graph.nodes)
         graph.add_node(
-            "tools", ToolNode(build_params.tools, awrap_tool_call=runtime.execute_unless_cancelled), timeout=runtime_context.execution.tool_call_timeout_seconds,
-            # LangGraph 1.2.9 supports NodeError injection but omits it from StateNode's type.
+            "tools", ToolNode(build_params.tools, messages_key="tool_results", awrap_tool_call=runtime.execute_unless_cancelled),
+            timeout=runtime_context.execution.tool_call_timeout_seconds,
+            # LangGraph injects NodeError but omits it from StateNode's type.
             error_handler=runtime.handle_tool_error,  # type: ignore[reportArgumentType]
         )
         framework_tool_nodes = set(graph.nodes) - nodes_before_tools - {"tools"}
-        graph.add_node("after_tools", runtime.after_tools)
+        # An error handler takes an extra superstep. Join after both direct returns and handler updates.
+        graph.add_node("after_tools", runtime.after_tools, defer=True)
         graph.add_edge(START, "initialize")
         graph.add_edge("initialize", "cycle_guard")
         graph.add_conditional_edges("cycle_guard", lambda state: state["route"], {"model": "model", "end": END})
         graph.add_conditional_edges("model", lambda state: "end" if state["completion"] else "validate",
                                     {"end": END, "validate": "validate"})
         graph.add_conditional_edges("validate", lambda state: state["route"],
-                                    {"tools": "announce_tool", "cycle_guard": "cycle_guard", "end": END})
-        graph.add_conditional_edges("announce_tool", lambda state: state["route"], {"tools": "tools", "end": END})
+                                    {"tools": "announce_tools", "cycle_guard": "cycle_guard", "end": END})
         graph.add_edge("tools", "after_tools")
         graph.add_conditional_edges("after_tools", lambda state: state["route"], {"cycle_guard": "cycle_guard", "end": END})
         publishing_nodes = set(graph.nodes) - framework_tool_nodes - {"tools", START, END}
@@ -216,7 +222,7 @@ class TaskAgentFactory:
                 f"extra={sorted(MESSAGE_PUBLISHING_NODES - publishing_nodes)}"
             )
         initial_state: TaskAgentGraphState = {
-            "messages": [], "cycle_count": 0, "model_response_attempt": 0, "completion": None, "route": "cycle_guard",
+            "messages": [], "tool_results": [], "cycle_count": 0, "model_response_attempt": 0, "completion": None, "route": "cycle_guard",
         }
         return graph.compile(checkpointer=checkpointer), initial_state, runtime_context
 
@@ -232,6 +238,20 @@ class _TaskRuntime:
     model_context_window: ModelContextWindow
     model_image_window: ModelImageWindow
     bound_model: Any = field(default=None, init=False)
+    tool_call_errors: dict[str, Exception] = field(default_factory=dict, init=False)
+
+    @property
+    def repeatable_tools(self) -> set[str]:
+        names = set()
+        for tool in self.tools:
+            metadata = tool.metadata or {}
+            if metadata.get("tool_source", "").startswith("mcp:"):
+                repeatable = tool.name in self.runtime_context.execution.repeatable_tools
+            else:
+                repeatable = metadata.get("repeatable") is True
+            if repeatable:
+                names.add(tool.name)
+        return names
 
     async def initialize(self, state: TaskAgentGraphState) -> dict[str, object]:
         return {"messages": [
@@ -239,6 +259,8 @@ class _TaskRuntime:
             HumanMessage(content=json.dumps({
                 "task": self.runtime_context.task_context.task.model_dump(mode="json"),
                 "max_cycles": self.runtime_context.max_cycles,
+                "max_tool_calls_per_round": self.runtime_context.execution.max_tool_calls_per_round,
+                "repeatable_tools": sorted(self.repeatable_tools),
                 "memory_text": self.runtime_context.task_context.memory_text,
                 "available_skills": [entry.model_dump(include={"source_id", "uri", "name", "description"})
                                      for entry in self.available_skills],
@@ -246,6 +268,9 @@ class _TaskRuntime:
         ], "route": "cycle_guard"}
 
     async def cycle_guard(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
+        # The previous graph update publishes completed sibling receipts before a fatal error ends the run.
+        if self.tool_call_errors:
+            raise next(iter(self.tool_call_errors.values()))
         if self.run_cancellation_event.is_set():
             return self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED, "Cancelled by user", state["cycle_count"])
         if state["cycle_count"] >= self.runtime_context.max_cycles:
@@ -260,7 +285,9 @@ class _TaskRuntime:
         if self.run_cancellation_event.is_set():
             return self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED, "Cancelled by user", state["cycle_count"])
         if self.bound_model is None:
-            self.bound_model = self.model_client.create_model().bind_tools(self.tools, parallel_tool_calls=False)
+            self.bound_model = self.model_client.create_model().bind_tools(
+                self.tools, parallel_tool_calls=self.runtime_context.execution.max_tool_calls_per_round > 1,
+            )
         task = self.runtime_context.task_context
         selected_messages = self.model_context_window.select_messages(state["messages"])
         writer(ContextUpdatedEvent(test_run_id=task.test_run_id, task_run_id=task.task_run_id,
@@ -273,31 +300,51 @@ class _TaskRuntime:
             raise TypeError("chat model must return AIMessage")
         return {"messages": [response], "model_response_attempt": state["model_response_attempt"] + 1}
 
+    def _tool_request_error(self, calls: list[ToolCall]) -> str | None:
+        limit = self.runtime_context.execution.max_tool_calls_per_round
+        if not 1 <= len(calls) <= limit:
+            return f"Return between 1 and {limit} tool calls per round."
+        counts = Counter(call["name"] for call in calls)
+        unavailable = counts.keys() - {tool.name for tool in self.tools}
+        if unavailable:
+            return f"Tool is not available: {', '.join(sorted(unavailable))}"
+        if finish_task.name in counts:
+            if len(calls) != 1:
+                return "finish_task must be the only call in its round."
+            try:
+                FinishTaskRunToolInput.model_validate(calls[0]["args"])
+            except ValueError as exc:
+                return str(exc)
+        repeated = {name for name, count in counts.items() if count > 1} - self.repeatable_tools
+        if repeated:
+            return f"Tool may be called only once per round: {', '.join(sorted(repeated))}"
+        return None
+
     async def validate_message(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
         message = state["messages"][-1]
         assert isinstance(message, AIMessage)
-        reason: str | None = None
-        if len(message.tool_calls) != 1 or message.invalid_tool_calls:
-            reason = "response must contain exactly one valid tool call"
+        call_ids = [call.get("id") for call in message.tool_calls]
+        can_pair = (
+            not message.invalid_tool_calls and all(is_tool_call_id(call_id) for call_id in call_ids)
+            and len(set(call_ids)) == len(call_ids) and all(call["name"] for call in message.tool_calls)
+        )
+        if can_pair:
+            reason = self._tool_request_error(message.tool_calls)
         else:
-            call = message.tool_calls[0]
-            if not call.get("id"):
-                reason = "tool call requires a non-empty id"
-            elif call["name"] not in {tool.name for tool in self.tools}:
-                reason = f"tool is not available: {call['name']}"
-            elif call["name"] == finish_task.name:
-                try:
-                    FinishTaskRunToolInput.model_validate(call["args"])
-                except ValueError as exc:
-                    reason = str(exc)
+            reason = "Each tool call needs valid arguments, a name and a non-empty id unique within this round."
         if reason is None:
             return {"route": "tools"}
         assert message.id is not None
         task = self.runtime_context.task_context
         writer(MessageValidationFailedEvent(test_run_id=task.test_run_id, task_run_id=task.task_run_id,
                                             message_id=message.id, attempt=state["model_response_attempt"], reason=reason))
-        repairs: list[BaseMessage] = [ToolMessage(content=reason, tool_call_id=call["id"], name=call["name"], status="error")
-                                    for call in message.tool_calls if call.get("id")]
+        # The original AI message is already audited. Only pairable calls can stay in provider history.
+        repairs: list[BaseMessage] = []
+        if can_pair:
+            repairs.extend(ToolMessage(content=reason, tool_call_id=call["id"], name=call["name"], status="error")
+                           for call in message.tool_calls)
+        else:
+            repairs.append(RemoveMessage(id=message.id))
         if self.run_cancellation_event.is_set():
             return {"messages": repairs,
                     **self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED, "Cancelled by user", state["cycle_count"])}
@@ -306,17 +353,20 @@ class _TaskRuntime:
         if state["model_response_attempt"] >= self.runtime_context.execution.model_response_max_attempts:
             return {"messages": repairs,
                     **self._completion(TaskRunStatus.BLOCKED, ReasonCode.INVALID_MODEL_RESPONSE, reason, state["cycle_count"])}
-        repairs.append(HumanMessage(content=f"Return one allowed tool call with a new id. {reason}"))
+        repairs.append(HumanMessage(content=f"Correct the tool request for the next round. {reason}"))
         return {"messages": repairs, "route": "cycle_guard"}
 
-    async def announce_tool(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
-        call = _latest_ai_call(state["messages"])
+    async def announce_tools(self, state: TaskAgentGraphState, writer: StreamWriter) -> Command[Literal["tools", "__end__"]]:
+        request = state["messages"][-1]
+        assert isinstance(request, AIMessage)
         if self.run_cancellation_event.is_set():
-            return {"messages": [_cancelled_tool_reply(call)],
-                    **self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED,
-                                       "Cancelled before tool execution", state["cycle_count"])}
-        writer(self._tool_event("tool.started", call, state["cycle_count"]))
-        return {"route": "tools"}
+            return Command(update={
+                "messages": [_cancelled_tool_reply(call) for call in request.tool_calls],
+                **self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED,
+                                   "Cancelled before tool execution", state["cycle_count"]),
+            }, goto="__end__")
+        writer([self._tool_event("tool.started", call, state["cycle_count"]) for call in request.tool_calls])
+        return Command(goto=[Send("tools", [call]) for call in request.tool_calls])
 
     async def execute_unless_cancelled(
         self, request: ToolCallRequest,
@@ -340,13 +390,16 @@ class _TaskRuntime:
         )
 
     def handle_tool_error(
-        self, state: TaskAgentGraphState, error: NodeError,
+        self, calls: list[ToolCall], error: NodeError,
     ) -> Command[Literal["after_tools"]]:
-        """Return only node timeouts to the model; other failures reach the executor."""
-        if not isinstance(error.error, NodeTimeoutError):
+        """Keep timeouts recoverable and preserve sibling results before propagating a tool failure."""
+        call, = calls
+        if not isinstance(error.error, Exception):
             raise error.error
-        call = _latest_ai_call(state["messages"])
-        return Command(update={"messages": [ToolMessage(
+        if not isinstance(error.error, NodeTimeoutError):
+            self.tool_call_errors[cast(str, call["id"])] = error.error
+            return Command(goto="after_tools")
+        return Command(update={"tool_results": [ToolMessage(
             content=("Tool execution timed out; the operation may have partially executed. "
                      "Unreceived results are unconfirmed. No operation was automatically replayed. "
                      "Observe the target before deciding the next action."),
@@ -408,31 +461,45 @@ class _TaskRuntime:
         return result.model_copy(update={"content": content, "artifact": resource_uri})
 
     async def after_tools(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
-        tool_message = state["messages"][-1]
-        assert isinstance(tool_message, ToolMessage)
-        call = _latest_ai_call(state["messages"])
-        existing_artifact_id = (call["args"]["artifact_id"]
-                                if call["name"] == read_image_artifact.name and tool_message.status == "success" else None)
-        tool_message = await self._prepare_tool_result(tool_message, existing_artifact_id=existing_artifact_id)
-        if tool_message.status == "success":
-            writer(self._tool_event("tool.succeeded", call, state["cycle_count"]))
-        messages = cast(list[BaseMessage], add_messages(cast(Messages, state["messages"]), [tool_message]))
+        request = state["messages"][-1]
+        assert isinstance(request, AIMessage)
+        results_by_id = {result.tool_call_id: result for result in state["tool_results"]}
+        receipts: list[ToolMessage] = []
+        for call in request.tool_calls:
+            call_id = cast(str, call["id"])
+            if call_id in self.tool_call_errors:
+                continue
+            result = results_by_id[call_id]
+            existing_artifact_id = (call["args"]["artifact_id"]
+                                    if call["name"] == read_image_artifact.name and result.status == "success" else None)
+            try:
+                receipts.append(await self._prepare_tool_result(result, existing_artifact_id=existing_artifact_id))
+            except ToolCallError as exc:
+                self.tool_call_errors[call_id] = exc
+                continue
+            if result.status == "success":
+                writer([self._tool_event("tool.succeeded", call, state["cycle_count"])])
+        update: dict[str, object] = {"route": "cycle_guard", "tool_results": Overwrite([]), "messages": receipts}
+        if self.tool_call_errors:
+            return update
+        messages = cast(list[BaseMessage], add_messages(cast(Messages, state["messages"]), cast(Messages, receipts)))
         # Product image retention policy; add_messages replaces these messages
         # by ID without mutating earlier State snapshots or persisted events.
         replacements = self.model_image_window.collect_expired_updates(messages)
-        update: dict[str, object] = {"route": "cycle_guard", "messages": [*replacements, tool_message]}
+        update["messages"] = [*replacements, *receipts]
+        error = next((receipt for receipt in receipts if receipt.status == "error"), None)
         if self.run_cancellation_event.is_set():
             update.update(self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED, "Cancelled by user", state["cycle_count"]))
-        elif call["name"] == finish_task.name and tool_message.status != "error":
-            terminal = FinishTaskRunToolInput.model_validate(call["args"])
+        elif error is not None:
+            if (state["cycle_count"] < self.runtime_context.max_cycles
+                    and state["model_response_attempt"] >= self.runtime_context.execution.model_response_max_attempts):
+                update.update(self._completion(TaskRunStatus.BLOCKED, ReasonCode.TOOL_FAILED, error.text, state["cycle_count"]))
+        elif request.tool_calls[0]["name"] == finish_task.name:
+            terminal = FinishTaskRunToolInput.model_validate(request.tool_calls[0]["args"])
             status = TaskRunStatus(terminal.status)
             reason = {TaskRunStatus.PASSED: ReasonCode.COMPLETED, TaskRunStatus.BLOCKED: ReasonCode.AGENT_BLOCKED,
                       TaskRunStatus.FAILED: ReasonCode.GOAL_UNREACHABLE if self.runtime_context.task_context.task.definition.type == TestTaskType.ACT else ReasonCode.ASSERTION_FAILED}[status]
             update.update(self._completion(status, reason, terminal.summary, state["cycle_count"], memory=terminal.memory))
-        elif tool_message.status == "error":
-            if (state["cycle_count"] < self.runtime_context.max_cycles
-                    and state["model_response_attempt"] >= self.runtime_context.execution.model_response_max_attempts):
-                update.update(self._completion(TaskRunStatus.BLOCKED, ReasonCode.TOOL_FAILED, tool_message.text, state["cycle_count"]))
         else:
             update["model_response_attempt"] = 0
         return update
@@ -448,14 +515,6 @@ class _TaskRuntime:
 def _cancelled_tool_reply(call: ToolCall) -> ToolMessage:
     return ToolMessage(content="Cancelled before execution", tool_call_id=call["id"], name=call["name"], status="error")
 
-
-def _latest_ai_call(messages: Sequence[BaseMessage]) -> ToolCall:
-    for message in reversed(messages):
-        if isinstance(message, AIMessage):
-            if len(message.tool_calls) == 1:
-                return message.tool_calls[0]
-            break
-    raise ValueError("No single AI tool call is available")
 
 def _project_structured_tool_content(
     structured: JsonValue, image_references: dict[str, str],

@@ -15,6 +15,16 @@ from app.domain.resources import LLMProfileSettings
 from app.resources.static_resources import LOAD_SKILL_TOOL_NAME
 
 
+def _resource_call_sources(message: AIMessage) -> dict[str, str]:
+    sources: dict[str, str] = {}
+    for call in message.tool_calls:
+        if call["name"] in {"read_resource", LOAD_SKILL_TOOL_NAME} and (call_id := call.get("id")):
+            source = call["args"].get("source_id")
+            if isinstance(source, str):
+                sources[call_id] = source
+    return sources
+
+
 class ModelContextWindow:
     """Bind the selected client's model profile and complete tools without retaining messages."""
 
@@ -57,11 +67,7 @@ class ModelContextWindow:
             elif isinstance(message, HumanMessage):
                 tokens.user_messages += total
             elif isinstance(message, AIMessage):
-                for call in message.tool_calls:
-                    if call["name"] in {"read_resource", LOAD_SKILL_TOOL_NAME} and (call_id := call.get("id")):
-                        source = call["args"].get("source_id")
-                        if isinstance(source, str):
-                            resource_sources[call_id] = source
+                resource_sources = _resource_call_sources(message)
                 if message.tool_calls or message.invalid_tool_calls:
                     # Preserve the estimator's handling of provider-native call blocks.
                     body = message.content
@@ -109,19 +115,19 @@ class ModelContextWindow:
             (index + 1 for index, message in enumerate(request_messages) if isinstance(message, HumanMessage)),
             0,
         )
-        # Keep each Skill's latest successful instructions and their original
-        # call/return objects, including images already replaced by State retention.
-        skill_calls: dict[str, tuple[int, tuple[str, str]]] = {}
-        loaded_skill_indices: dict[tuple[str, str], tuple[int, int]] = {}
+        # Pin each latest successful Skill load together with its AI request and every sibling receipt.
+        resource_sources: dict[str, str] = {}
+        skill_rounds: dict[tuple[str, str], range] = {}
+        current_round = range(0)
         for index, message in enumerate(request_messages):
-            if isinstance(message, AIMessage) and len(message.tool_calls) == 1:
-                call = message.tool_calls[0]
-                if call["name"] == LOAD_SKILL_TOOL_NAME and (call_id := call.get("id")):
-                    skill_calls[call_id] = (index, (call["args"].get("source_id", ""), call["args"].get("uri", "")))
-            elif isinstance(message, ToolMessage) and message.status != "error" and message.tool_call_id in skill_calls:
-                call_index, skill_address = skill_calls[message.tool_call_id]
-                loaded_skill_indices[skill_address] = (call_index, index)
-        required_indices = set(range(prefix_end)) | {index for pair in loaded_skill_indices.values() for index in pair}
+            if isinstance(message, AIMessage):
+                current_round = range(index, index + 1 + len(message.tool_calls))
+                resource_sources = _resource_call_sources(message)
+            elif (isinstance(message, ToolMessage) and message.name == LOAD_SKILL_TOOL_NAME and message.status == "success"
+                  and isinstance(message.artifact, str) and message.artifact
+                  and (source := resource_sources.get(message.tool_call_id)) is not None):
+                skill_rounds[source, message.artifact] = current_round
+        required_indices = set(range(prefix_end)) | {index for pinned in skill_rounds.values() for index in pinned}
         required_messages = [message for index, message in enumerate(request_messages) if index in required_indices]
         suffix = trim_messages(
             [message for index, message in enumerate(request_messages) if index not in required_indices],
@@ -138,16 +144,10 @@ class ModelContextWindow:
             raise ModelContextBudgetExceeded(
                 "The required system prompt, task context, loaded Skills and fixed tool schemas exceed the model input budget"
             )
-        if messages and messages[-1] not in window:
+        if messages and len(messages) - 1 not in required_indices and id(messages[-1]) not in suffix_objects:
             raise ModelContextBudgetExceeded("The latest tool result or task context exceeds the model input budget")
-        # A retained tool return must remain paired with its original call.
-        retained_calls = {
-            call["id"] for message in window if isinstance(message, AIMessage)
-            for call in message.tool_calls
-        }
-        retained_returns = {message.tool_call_id for message in window if isinstance(message, ToolMessage)}
-        if retained_calls != retained_returns:
-            raise ModelContextBudgetExceeded("The tool call and return pair cannot fit the model input budget")
+        # All pinned rounds are complete. trim_messages starts the remaining suffix on a human or AI
+        # message, so it cannot retain only the tail of a multi-call round.
         return window
 
 

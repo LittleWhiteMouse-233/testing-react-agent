@@ -302,7 +302,8 @@ def test_system_prompt_is_never_silently_trimmed() -> None:
 def skill_messages(call_id: str, body: str, *, uri: str = "skill://parent/SKILL.md", status: str = "success") -> list[AnyMessage]:
     return [AIMessage(id=f"ai-{call_id}", content="", tool_calls=[{
         "id": call_id, "name": "load_skill", "args": {"source_id": "mcp:fixture", "uri": uri},
-    }]), ToolMessage(id=f"tool-{call_id}", name="load_skill", tool_call_id=call_id, content=body, status=status)]  # type: ignore[arg-type]
+    }]), ToolMessage(id=f"tool-{call_id}", name="load_skill", tool_call_id=call_id, content=body,
+                    artifact=uri if status == "success" else None, status=status)]  # type: ignore[arg-type]
 
 
 def test_loaded_skills_survive_trimming_with_latest_successful_version() -> None:
@@ -311,6 +312,10 @@ def test_loaded_skills_survive_trimming_with_latest_successful_version() -> None
     messages.extend(skill_messages("current", "Current Skill instructions"))
     messages.extend(skill_messages("child", "Child Skill instructions", uri="skill://parent/child/SKILL.md"))
     messages.extend(skill_messages("failed", "Cannot load", status="error"))
+    unsupported = skill_messages("unsupported", "Unsupported binary resource type")
+    assert isinstance(unsupported[1], ToolMessage)
+    unsupported[1].artifact = None
+    messages.extend(unsupported)
     messages.extend([
         AIMessage(id="history-ai", content="", tool_calls=[{"id": "history", "name": "observe", "args": {}}]),
         ToolMessage(id="history-tool", content="Old observations" * 1_500, tool_call_id="history"),
@@ -333,6 +338,20 @@ def test_loaded_skill_over_budget_blocks_instead_of_losing_instructions() -> Non
     context_window = ModelContextWindow(model_profile=model_profile(context_window_tokens=3_000), tools=(finish_task,))
     with pytest.raises(ModelContextBudgetExceeded):
         context_window.select_messages(messages)
+
+
+def test_parallel_skill_load_retains_all_sibling_receipts_across_reused_call_ids() -> None:
+    prefix = [SystemMessage(content="rules"), HumanMessage(content="task")]
+    skill_a = skill_messages("reused", "Instructions A")
+    skill_b = skill_messages("second", "Instructions B", uri="skill://child/SKILL.md")
+    assert isinstance(skill_a[0], AIMessage) and isinstance(skill_b[0], AIMessage)
+    sibling_call, sibling_result = observation_messages("third", "Observed alongside the Skills")
+    skill_round = [AIMessage(content="", tool_calls=[*skill_a[0].tool_calls, *skill_b[0].tool_calls, *sibling_call.tool_calls]),
+                   skill_a[1], skill_b[1], sibling_result]
+    latest_round = observation_messages("latest", "Current state")
+    window = ModelContextWindow(model_profile=model_profile(context_window_tokens=3_000), tools=())
+    selected = window.select_messages([*prefix, *skill_round, *observation_messages("reused", "stale" * 2_000), *latest_round])
+    assert selected == [*prefix, *skill_round, *latest_round]
 
 
 @pytest.mark.parametrize("history_rounds", [1, 3])

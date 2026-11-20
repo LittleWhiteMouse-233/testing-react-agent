@@ -458,6 +458,12 @@
             "title": "各类任务决策轮次上限",
             "type": "object"
           },
+          "max_tool_calls_per_round": {
+            "description": "单个执行决策轮允许的调用总数，1 表示单工具模式。",
+            "minimum": 1.0,
+            "title": "每轮工具调用上限",
+            "type": "integer"
+          },
           "model_call_max_attempts": {
             "description": "单轮模型传输的最多尝试次数，包含首次。",
             "maximum": 10.0,
@@ -466,11 +472,20 @@
             "type": "integer"
           },
           "model_response_max_attempts": {
-            "description": "连续无效模型响应和工具错误共用的尝试额度。",
+            "description": "无效响应或工具错误每轮计一次，整轮成功后清零。",
             "maximum": 10.0,
             "minimum": 1.0,
             "title": "连续纠错尝试次数",
             "type": "integer"
+          },
+          "repeatable_tools": {
+            "description": "填写工具目录中带服务前缀的完整名称。四个内置读取工具自动允许重复。",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "同轮可重复的 MCP 工具",
+            "type": "array"
           },
           "tool_call_timeout_seconds": {
             "description": "执行期间每次工具完整交互的超时秒数。",
@@ -481,6 +496,8 @@
         },
         "required": [
           "tool_call_timeout_seconds",
+          "max_tool_calls_per_round",
+          "repeatable_tools",
           "goal_max_failures",
           "image_history_rounds",
           "model_call_max_attempts",
@@ -949,7 +966,7 @@
       },
       "MessageValidationFailedEvent": {
         "additionalProperties": false,
-        "description": "模型消息未通过单工具调用协议校验。",
+        "description": "模型消息未通过本轮工具调用协议校验。",
         "properties": {
           "attempt": {
             "minimum": 1.0,
@@ -1902,7 +1919,7 @@
       },
       "RunInvalidToolCall": {
         "additionalProperties": false,
-        "description": "LangChain 已定型 InvalidToolCall 的稳定公开字段。",
+        "description": "保留框架无法解析的模型调用，包括其原始标识和参数。",
         "properties": {
           "arguments": {
             "anyOf": [
@@ -1929,8 +1946,6 @@
           "id": {
             "anyOf": [
               {
-                "maxLength": 200,
-                "minLength": 1,
                 "type": "string"
               },
               {
@@ -2067,7 +2082,7 @@
       },
       "RunToolCall": {
         "additionalProperties": false,
-        "description": "模型发出的一个已解析工具调用。",
+        "description": "模型发出的已解析调用，审计保留模型提供的原始名称和标识。",
         "properties": {
           "arguments": {
             "additionalProperties": true,
@@ -2075,13 +2090,17 @@
             "type": "object"
           },
           "id": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           },
           "name": {
-            "minLength": 1,
             "title": "Name",
             "type": "string"
           }
@@ -3277,7 +3296,7 @@
             "$ref": "#/components/schemas/LLMProfileSettings-Output"
           },
           "execution_protocol_version": {
-            "const": "12",
+            "const": "13",
             "title": "Execution Protocol Version",
             "type": "string"
           },

@@ -522,15 +522,25 @@ export interface components {
                 [key: string]: number;
             };
             /**
+             * 每轮工具调用上限
+             * @description 单个执行决策轮允许的调用总数，1 表示单工具模式。
+             */
+            max_tool_calls_per_round: number;
+            /**
              * 模型传输尝试次数
              * @description 单轮模型传输的最多尝试次数，包含首次。
              */
             model_call_max_attempts: number;
             /**
              * 连续纠错尝试次数
-             * @description 连续无效模型响应和工具错误共用的尝试额度。
+             * @description 无效响应或工具错误每轮计一次，整轮成功后清零。
              */
             model_response_max_attempts: number;
+            /**
+             * 同轮可重复的 MCP 工具
+             * @description 填写工具目录中带服务前缀的完整名称。四个内置读取工具自动允许重复。
+             */
+            repeatable_tools: string[];
             /**
              * 工具交互超时
              * @description 执行期间每次工具完整交互的超时秒数。
@@ -787,7 +797,7 @@ export interface components {
         };
         /**
          * MessageValidationFailedEvent
-         * @description 模型消息未通过单工具调用协议校验。
+         * @description 模型消息未通过本轮工具调用协议校验。
          */
         MessageValidationFailedEvent: {
             /** Attempt */
@@ -1179,7 +1189,7 @@ export interface components {
         };
         /**
          * RunInvalidToolCall
-         * @description LangChain 已定型 InvalidToolCall 的稳定公开字段。
+         * @description 保留框架无法解析的模型调用，包括其原始标识和参数。
          */
         RunInvalidToolCall: {
             /** Arguments */
@@ -1236,7 +1246,7 @@ export interface components {
         };
         /**
          * RunToolCall
-         * @description 模型发出的一个已解析工具调用。
+         * @description 模型发出的已解析调用，审计保留模型提供的原始名称和标识。
          */
         RunToolCall: {
             /** Arguments */
@@ -1244,7 +1254,7 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Id */
-            id: string;
+            id: string | null;
             /** Name */
             name: string;
         };
@@ -1727,7 +1737,7 @@ export interface components {
              * Execution Protocol Version
              * @constant
              */
-            execution_protocol_version: "12";
+            execution_protocol_version: "13";
             /** Prompt Fingerprints By Task Type */
             prompt_fingerprints_by_task_type: {
                 [key: string]: string | null;

@@ -55,10 +55,10 @@
           {% endfor %}
           {% if message.role == 'ai' %}
             {% for call in message.tool_calls %}
-              <details><summary>{{ call.name }} · {{ call.id }}</summary><pre>{{ call.arguments | tojson(indent=2) }}</pre></details>
+              <details><summary>{{ call.name or '缺少工具名称' }} · {{ call.id or '缺少调用 ID' }}</summary><pre>{{ call.arguments | tojson(indent=2) }}</pre></details>
             {% endfor %}
             {% for call in message.invalid_tool_calls %}
-              {% set invalid_text = '无效调用 · ' ~ (call.name if call.name is not none else 'null') ~ ' · ' ~ (call.error if call.error is not none else 'null') ~ '\n' ~ (call.arguments if call.arguments is not none else 'null') %}
+              {% set invalid_text = '无效调用 · ' ~ (call.name or '缺少工具名称') ~ ' · ' ~ (call.id or '缺少调用 ID') ~ ' · ' ~ (call.error if call.error is not none else 'null') ~ '\n' ~ (call.arguments if call.arguments is not none else 'null') %}
               {{ message_text(invalid_text, 'event-' ~ entry.sequence ~ '-invalid-' ~ loop.index0) }}
             {% endfor %}
           {% endif %}

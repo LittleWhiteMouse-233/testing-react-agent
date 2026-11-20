@@ -52,6 +52,7 @@ def app_config_values(
         },
         "execution": {
             "tool_call_timeout_seconds": 120, "goal_max_failures": 10,
+            "max_tool_calls_per_round": 1, "repeatable_tools": [],
             "image_history_rounds": 3, "model_call_max_attempts": 3,
             "model_response_max_attempts": 3,
             "max_cycles_by_task_type": {"act": 30, "judge": 10, "goal": 10},

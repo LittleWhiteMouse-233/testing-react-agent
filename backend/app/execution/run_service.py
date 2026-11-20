@@ -139,7 +139,7 @@ class RunService:
             execution=execution_settings,
             prompt_fingerprints_by_task_type=self.prompt_catalog.prompt_fingerprints_by_task_type,
             app_version=APP_VERSION,
-            execution_protocol_version="12",
+            execution_protocol_version="13",
         )
         try:
             creation = asyncio.create_task(self.repository.create_test_run(

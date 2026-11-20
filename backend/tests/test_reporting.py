@@ -132,7 +132,7 @@ def test_html_preserves_plan_reentries_events_and_skill_hierarchy(tmp_path: Path
         first, _, reentry, _ = [statistics[task["id"]] for task in detail["task_runs"]]
         assert first["tools"]["finish_task"] == reentry["tools"]["finish_task"] == {"calls": 1, "successes": 1}
         assert len(first["tools"]) == 2 and len(reentry["tools"]) == 1
-        assert {"initialize", "cycle_guard", "model", "validate", "announce_tool", "tools", "after_tools"} == set(first["nodes"])
+        assert {"initialize", "cycle_guard", "model", "validate", "announce_tools", "tools", "after_tools"} == set(first["nodes"])
         assert all(node["elapsed_seconds"] >= 0 and node["task_percent"] >= 0 for node in first["nodes"].values())
         assert 0 < sum(node["task_percent"] for node in first["nodes"].values()) <= 100
         incremental = client.get(f"/api/runs/{run_id}", params={"events_after": report["events"][-1]["sequence"]}).json()

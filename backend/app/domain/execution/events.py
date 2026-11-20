@@ -28,7 +28,7 @@ class MessageAppendedEvent(RunEventBase):
 
 
 class MessageValidationFailedEvent(RunEventBase):
-    """模型消息未通过单工具调用协议校验。"""
+    """模型消息未通过本轮工具调用协议校验。"""
 
     type: Literal["message.validation_failed"] = "message.validation_failed"
     message_id: MessageId

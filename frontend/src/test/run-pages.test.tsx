@@ -416,6 +416,19 @@ it("keeps tool call text and identifiers together in the event body", () => {
   expect(row.children[2]).toHaveTextContent("finish_task finish-blocked");
 });
 
+it("shows every call from a rejected round in request order, including missing and repeated IDs", () => {
+  const stored = runEvent(1, { type: "message.appended", test_run_id: runId, task_run_id: taskRunId,
+    message: { role: "ai", message_id: "rejected-batch", content: [], invalid_tool_calls: [], tool_calls: [
+      { id: null, name: "read_resource", arguments: {} },
+      { id: "repeated", name: "fixture_inspect", arguments: {} },
+      { id: "repeated", name: "list_resources", arguments: {} }
+    ] } });
+  const page = render(<EventTimeline events={[stored]} />);
+  expect(Array.from(page.container.querySelectorAll(".tool-call summary"), call => call.textContent)).toEqual([
+    "read_resource 缺少调用 ID", "fixture_inspect repeated", "list_resources repeated"
+  ]);
+});
+
 it("collapses each message block independently and retains expansion when events arrive", () => {
   const stored = runEvent(1, { type: "message.appended", test_run_id: runId, task_run_id: taskRunId,
     message: { role: "tool", message_id: "mixed-message", tool_call_id: "call-mixed", name: "fixture_inspect", status: "success",

@@ -43,23 +43,11 @@ def project_run_message(message: BaseMessage) -> RunMessage:
     if isinstance(message, AIMessage):
         return RunAIMessage(
             **common,
-            tool_calls=[
-                RunToolCall(
-                    id=_required_call_id(call.get("id")),
-                    name=call["name"],
-                    arguments=dict(call.get("args") or {}),
-                )
-                for call in message.tool_calls
-            ],
-            invalid_tool_calls=[
-                RunInvalidToolCall(
-                    id=call.get("id"),
-                    name=call.get("name"),
-                    arguments=call.get("args"),
-                    error=call.get("error"),
-                )
-                for call in message.invalid_tool_calls
-            ],
+            tool_calls=[RunToolCall(id=call.get("id"), name=call["name"], arguments=call["args"])
+                        for call in message.tool_calls],
+            invalid_tool_calls=[RunInvalidToolCall(id=call.get("id"), name=call.get("name"),
+                                                   arguments=call.get("args"), error=call.get("error"))
+                                for call in message.invalid_tool_calls],
         )
     if isinstance(message, ToolMessage):
         return RunToolMessage(
@@ -69,12 +57,6 @@ def project_run_message(message: BaseMessage) -> RunMessage:
             status=message.status,
         )
     raise TypeError(f"unsupported LangChain message: {type(message).__name__}")
-
-
-def _required_call_id(value: str | None) -> str:
-    if not value:
-        raise ValueError("public AI tool calls require an id")
-    return value
 
 
 def _project_content(message: BaseMessage) -> list[RunContentBlock]:

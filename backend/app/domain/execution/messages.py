@@ -32,19 +32,19 @@ RunContentBlock = Annotated[
 
 
 class RunToolCall(BaseModel):
-    """模型发出的一个已解析工具调用。"""
+    """模型发出的已解析调用，审计保留模型提供的原始名称和标识。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    id: ToolCallId
-    name: str = Field(min_length=1)
+    id: str | None
+    name: str
     arguments: dict[str, Any]
 
 
 class RunInvalidToolCall(BaseModel):
-    """LangChain 已定型 InvalidToolCall 的稳定公开字段。"""
+    """保留框架无法解析的模型调用，包括其原始标识和参数。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    id: ToolCallId | None
+    id: str | None
     name: str | None
     arguments: str | None
     error: str | None

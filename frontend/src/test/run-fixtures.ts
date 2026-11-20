@@ -34,8 +34,8 @@ export function runReport(verdict: TestRunVerdict | null = "PASS"): TestRunRepor
       },
         execution_model: profile, prompt_fingerprints_by_task_type: { act: "act-v1", judge: "judge-v1", goal: "goal-v1" },
         execution: { max_cycles_by_task_type: { act: 30, judge: 10, goal: 10 }, goal_max_failures: 10,
-          tool_call_timeout_seconds: 120, image_history_rounds: 3, model_call_max_attempts: 3, model_response_max_attempts: 3 },
-        app_version: "0.1.0", execution_protocol_version: "12" },
+          max_tool_calls_per_round: 1, repeatable_tools: [], tool_call_timeout_seconds: 120, image_history_rounds: 3, model_call_max_attempts: 3, model_response_max_attempts: 3 },
+        app_version: "0.1.0", execution_protocol_version: "13" },
       task_runs: [{ id: taskRunId, test_run_id: runId, test_task_id: runId, sequence: 1, status, cycle_count: 2,
         started_at: createdAt, finished_at: verdict ? "2026-09-14T02:23:47Z" : null,
         result: verdict ? { summary: "已根据截图检查版本号", reason_code: verdict === "CANCELLED" ? "user_cancelled" : verdict === "BLOCKED" ? "tool_failed" : verdict === "FAIL" ? "assertion_failed" : "completed" } : null }]

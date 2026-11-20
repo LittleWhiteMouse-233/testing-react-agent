@@ -34,8 +34,106 @@ from app.llm.test_fake import ScriptedChatModel
 from app.resources.prompts import PromptCatalog
 from mcp_support import (
     PNG_BASE64, build_client, create_plan, finish_turn, image_block, read_records,
-    replay_call, start_run, text_block, tool_turn, wait_for_run,
+    replay_call, start_run, text_block, tool_turn, wait_for_run, write_mcp_config,
 )
+
+
+def tool_round(*decisions: AIMessage) -> AIMessage:
+    return AIMessage(content="Independent tool calls", tool_calls=[call for decision in decisions for call in decision.tool_calls])
+
+
+def test_run_accepts_repeatable_calls_and_counts_mixed_results_by_round(tmp_path: Path) -> None:
+    def mixed_round() -> AIMessage:
+        return tool_round(tool_turn(1), tool_turn(2, "read_resource"), tool_turn(3, "read_resource"))
+
+    # An error round, a fully successful round, and another error round stay within two attempts.
+    turns = [mixed_round(), tool_round(tool_turn(4), tool_turn(5), tool_turn(6, "list_resources")),
+             mixed_round(), finish_turn(7)]
+    with build_client(tmp_path, calls=[replay_call() for _ in range(4)], turns=turns,
+                      execution={"max_tool_calls_per_round": 3, "repeatable_tools": ["fixture_inspect", "offline_inspect"],
+                                 "model_response_max_attempts": 2}) as client:
+        run_id = start_run(client, create_plan(client))
+        detail = wait_for_run(client, run_id)
+        task = detail["task_runs"][0]
+        assert detail["run"]["verdict"] == "PASS", task["result"]
+        assert task["cycle_count"] == 4
+        report = client.get(f"/api/runs/{run_id}").json()
+        counts = report["task_statistics"][task["id"]]["tools"]
+        assert counts["fixture_inspect"] == {"calls": 4, "successes": 4}
+        assert counts["read_resource"] == {"calls": 4, "successes": 0}
+        receipts = [row["event"]["message"] for row in report["events"] if row["event"]["type"] == "message.appended"
+                    and row["event"]["message"]["role"] == "tool"]
+        assert [(receipt["tool_call_id"], receipt["status"]) for receipt in receipts] == [
+            ("call-1", "success"), ("call-2", "error"), ("call-3", "error"),
+            ("call-4", "success"), ("call-5", "success"), ("call-6", "success"),
+            ("call-1", "success"), ("call-2", "error"), ("call-3", "error"), ("finish-7", "success"),
+        ]
+        images = [block["artifact_id"] for receipt in receipts for block in receipt["content"] if block["type"] == "image_artifact"]
+        assert len(set(images)) == 4
+        assert set(images) == {artifact["id"] for artifact in report["artifacts"]}
+        model = execution_model_client(client.app.state.container)  # type: ignore[attr-defined]
+        assert isinstance(model, ScriptedChatModelClient)
+        context = json.loads(model.invocations[-1][1].text)
+        assert context["max_tool_calls_per_round"] == 3
+        assert set(context["repeatable_tools"]) == {
+            "load_skill", "list_resources", "read_resource", "read_image_artifact", "fixture_inspect",
+        }
+        exported = client.post(f"/api/runs/{run_id}/exports", json={"format": "json"}).json()
+        assert client.get(f"/api/artifacts/{exported['id']}").json()["events"] == report["events"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_distinct_unlisted_mcp_tools_share_a_round_only_within_limit(tmp_path: Path, limit: int) -> None:
+    turns = [tool_round(tool_turn(1, "fixture_inspect"), tool_turn(2, "other_inspect")), finish_turn(3)]
+    client = build_client(tmp_path, turns=turns, execution={"max_tool_calls_per_round": limit})
+    write_mcp_config(tmp_path, [replay_call()], servers=("fixture", "other"))
+    with client:
+        run_id = start_run(client, create_plan(client))
+        detail = wait_for_run(client, run_id)
+        assert detail["run"]["verdict"] == "PASS", detail["task_runs"]
+        report = client.get(f"/api/runs/{run_id}").json()
+        counts = report["task_statistics"][detail["task_runs"][0]["id"]]["tools"]
+        for server in ("fixture", "other"):
+            if limit == 1:
+                assert f"{server}_inspect" not in counts
+            else:
+                assert counts[f"{server}_inspect"] == {"calls": 1, "successes": 1}
+
+
+def test_invalid_batches_execute_nothing_and_model_can_correct_unpairable_ids(tmp_path: Path) -> None:
+    missing_id = tool_turn(1)
+    missing_id.tool_calls[0]["id"] = None
+    invalid_turns = [
+        tool_round(tool_turn(1), tool_turn(2)),                      # same unlisted tool
+        tool_round(finish_turn(3), tool_turn(3)),                    # exclusive finish
+        tool_round(finish_turn(1), finish_turn(2)),
+        tool_round(*(tool_turn(i, "list_resources") for i in range(5))),
+        tool_round(tool_turn(4), tool_turn(5, "unavailable")),
+        tool_round(tool_turn(6), tool_turn(6, "list_resources")),    # duplicate ID
+        tool_round(missing_id, tool_turn(7, "list_resources")),
+    ]
+    def corrected_turn(messages: list[BaseMessage]) -> AIMessage:
+        for message in messages:
+            if isinstance(message, AIMessage):
+                ids = [call.get("id") for call in message.tool_calls]
+                assert all(ids) and len(ids) == len(set(ids))
+        return finish_turn(8)
+
+    with build_client(tmp_path, turns=[*invalid_turns, corrected_turn],
+                      execution={"max_tool_calls_per_round": 4, "repeatable_tools": ["finish_task"],
+                                 "model_response_max_attempts": 8}) as client:
+        run_id = start_run(client, create_plan(client))
+        detail = wait_for_run(client, run_id)
+        assert detail["run"]["verdict"] == "PASS", detail["task_runs"]
+        events = [row["event"] for row in client.get(f"/api/runs/{run_id}").json()["events"]]
+        assert [e["call_id"] for e in events if e["type"] == "tool.started"] == ["finish-8"]
+        assert len([e for e in events if e["type"] == "message.validation_failed"]) == len(invalid_turns)
+        requests = [e["message"] for e in events if e["type"] == "message.appended" and e["message"]["role"] == "ai"]
+        assert len(requests) == len(invalid_turns) + 1
+        assert [(call["id"], call["name"]) for call in requests[-2]["tool_calls"]] == [
+            (None, "fixture_inspect"), ("call-7", "list_resources"),
+        ]
+        assert not any(entry["phase"] == "started" for entry in read_records(tmp_path))
 
 
 @pytest.mark.parametrize("status,verdict", [("passed", "PASS"), ("failed", "FAIL"), ("blocked", "BLOCKED")])
@@ -551,6 +649,45 @@ def test_tool_errors_keep_partial_images_and_are_not_automatically_replayed(tmp_
         assert len([entry for entry in read_records(tmp_path) if entry["phase"] == "started"]) == 1
 
 
+@pytest.mark.parametrize("fault", ["disconnect", "invalid_image"])
+def test_tool_fault_during_cancellation_keeps_completed_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    image_received = asyncio.Event()
+    execute_unless_cancelled = _TaskRuntime.execute_unless_cancelled
+
+    async def execute_at_cancellation_boundary(runtime, request, execute):
+        async def invoke(started_request):
+            if started_request.tool_call["name"] == "fixture_other":
+                await image_received.wait()
+                runtime.run_cancellation_event.set()
+                return await execute(started_request)
+            result = await execute(started_request)
+            image_received.set()
+            return result
+        return await execute_unless_cancelled(runtime, request, invoke)
+
+    monkeypatch.setattr(_TaskRuntime, "execute_unless_cancelled", execute_at_cancellation_boundary)
+    other = replay_call(name="other", disconnect=fault == "disconnect",
+                        content=[{**image_block(), "data": "invalid-base64!"}])
+    # The fault is first in request order, the successful image is first to return.
+    turn = tool_round(tool_turn(1, "fixture_other"), tool_turn(2))
+    with build_client(tmp_path, calls=[replay_call(), other], turns=[turn],
+                      execution={"max_tool_calls_per_round": 2}) as client:
+        run_id = start_run(client, create_plan(client))
+        detail = wait_for_run(client, run_id)
+        assert detail["run"]["verdict"] == "BLOCKED"
+        assert detail["task_runs"][0]["result"]["reason_code"] == "tool_failed"
+        assert detail["task_runs"][0]["cycle_count"] == 1
+        report = client.get(f"/api/runs/{run_id}").json()
+        artifact, = report["artifacts"]
+        events = [row["event"] for row in report["events"]]
+        receipts = [event["message"] for event in events if event["type"] == "message.appended" and event["message"]["role"] == "tool"]
+        assert [receipt["tool_call_id"] for receipt in receipts] == ["call-2"]
+        assert {"type": "image_artifact", "artifact_id": artifact["id"]} in receipts[0]["content"]
+        assert [event["call_id"] for event in events if event["type"] == "tool.succeeded"] == ["call-2"]
+
+
 def test_disconnect_stops_without_retry(tmp_path: Path) -> None:
     with build_client(tmp_path, calls=[replay_call(disconnect=True)], turns=[tool_turn(1)],
                       execution={"tool_call_timeout_seconds": 5}) as client:
@@ -804,10 +941,11 @@ def test_image_retention_reaches_state_and_terminal_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_kind: str,
 ) -> None:
     original_after_tools = _TaskRuntime.after_tools
-    observed_states: list[list[Any]] = []
+    observed_states: list[list[BaseMessage]] = []
 
     async def observe_after_tools(runtime: _TaskRuntime, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
-        observed_states.append(list(state["messages"]))
+        # Current raw returns and the prepared history are separate until this node completes.
+        observed_states.append([*state["messages"], *state["tool_results"]])
         if exit_kind == "cancel" and state["cycle_count"] == 2:
             runtime.run_cancellation_event.set()
         return await original_after_tools(runtime, state, writer)
@@ -834,6 +972,7 @@ def test_image_retention_reaches_state_and_terminal_checkpoint(
         async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "checkpoints.db")) as saver:
             checkpoint = await saver.aget({"configurable": {"thread_id": f"task-run:{task_id}"}})
             assert checkpoint is not None
+            assert checkpoint["channel_values"]["tool_results"] == []
             messages = checkpoint["channel_values"]["messages"]
             assert sum(block["type"] == "image" for message in messages for block in message.content_blocks) == 1
             first_return = next(message for message in messages if isinstance(message, ToolMessage))
@@ -968,37 +1107,32 @@ def test_task_finish_publication_failure_preserves_the_committed_result(
 def test_cancel_around_tool_announcement_preserves_request_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_announcement: bool,
 ) -> None:
-    with build_client(tmp_path, turns=[tool_turn(1), finish_turn(2)]) as client:
+    with build_client(tmp_path, turns=[tool_round(tool_turn(1), tool_turn(2)), finish_turn(3)],
+                      execution={"max_tool_calls_per_round": 2, "repeatable_tools": ["fixture_inspect"]}) as client:
         plan = create_plan(client)
         container = cast(Container, client.app.state.container)  # type: ignore[attr-defined]
-        append_event = container.repository.append_event
         append_events = container.repository.append_events
 
-        async def cancel_on_announcement(event, **kwargs):
-            if event.type == "tool.started" and not before_announcement:
-                await container.run_service.cancel(event.test_run_id)
-                await asyncio.sleep(0)
-                assert not any(entry["phase"] == "started" for entry in read_records(tmp_path))
-            return await append_event(event, **kwargs)
-
         async def cancel_on_response(events):
-            for event, _ in events:
-                if before_announcement and event.type == "message.appended" and event.message.role == "ai":
-                    await container.run_service.cancel(event.test_run_id)
-            return await append_events(events)
+            stored = await append_events(events)
+            event = events[0][0]
+            if ((before_announcement and event.type == "message.appended" and event.message.role == "ai")
+                    or (not before_announcement and event.type == "tool.started")):
+                await container.run_service.cancel(event.test_run_id)
+                assert not any(entry["phase"] == "started" for entry in read_records(tmp_path))
+            return stored
 
-        monkeypatch.setattr(container.repository, "append_event", cancel_on_announcement)
         monkeypatch.setattr(container.repository, "append_events", cancel_on_response)
         run_id = start_run(client, plan)
         detail = wait_for_run(client, run_id)
         assert detail["run"]["verdict"] == "CANCELLED"
         report = client.get(f"/api/runs/{run_id}").json()
-        assert_cancelled_tool_statistics(client, report, calls=int(not before_announcement), successes=0)
+        assert_cancelled_tool_statistics(client, report, calls=0 if before_announcement else 2, successes=0)
         phases = [entry["event"]["type"] for entry in report["events"] if entry["event"]["type"].startswith("tool.")]
-        assert phases == ([] if before_announcement else ["tool.started"])
+        assert phases == ([] if before_announcement else ["tool.started", "tool.started"])
         receipts = [entry["event"]["message"] for entry in report["events"]
                     if entry["event"]["type"] == "message.appended" and entry["event"]["message"]["role"] == "tool"]
-        assert [(receipt["tool_call_id"], receipt["status"]) for receipt in receipts] == [("call-1", "error")]
+        assert [(receipt["tool_call_id"], receipt["status"]) for receipt in receipts] == [("call-1", "error"), ("call-2", "error")]
         assert not any(entry["phase"] == "started" for entry in read_records(tmp_path))
 
 
@@ -1257,33 +1391,31 @@ def test_slow_image_save_is_outside_tool_timeout_and_precedes_publication(
 def test_event_write_failure_stops_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_stage: str,
 ) -> None:
-    first_turn = AIMessage(content="invalid") if event_stage == "validation" else tool_turn(1)
-    with build_client(tmp_path, calls=[replay_call()], turns=[first_turn, finish_turn(2)]) as client:
+    first_turn = AIMessage(content="invalid") if event_stage == "validation" else tool_round(tool_turn(1), tool_turn(2, "list_resources"))
+    with build_client(tmp_path, calls=[replay_call()], turns=[first_turn, finish_turn(2)],
+                      execution={"max_tool_calls_per_round": 2}) as client:
         container = cast(Container, client.app.state.container)  # type: ignore[attr-defined]
-        original_append_many = container.repository.append_events
-        original_append = container.repository.append_event
+        original_stage = container.run_event_writer._stage
 
-        async def append_events(events):
-            if event_stage == "result" and any(
-                event.type == "message.appended" and event.message.role == "tool" for event, _ in events
-            ):
+        async def stage(session, event, **kwargs):
+            row = await original_stage(session, event, **kwargs)
+            if ((event_stage == "started" and event.type == "tool.started" and event.call_id == "call-2")
+                    or (event_stage == "validation" and event.type == "message.validation_failed")
+                    or (event_stage == "result" and event.type == "message.appended" and event.message.role == "tool")):
                 raise OSError("event storage unavailable")
-            return await original_append_many(events)
+            return row
 
-        async def append_event(event, **kwargs):
-            if ((event_stage == "validation" and event.type == "message.validation_failed")
-                    or (event_stage == "started" and event.type == "tool.started")):
-                raise OSError("event storage unavailable")
-            return await original_append(event, **kwargs)
-
-        monkeypatch.setattr(container.repository, "append_events", append_events)
-        monkeypatch.setattr(container.repository, "append_event", append_event)
-        detail = wait_for_run(client, start_run(client, create_plan(client)))
+        monkeypatch.setattr(container.run_event_writer, "_stage", stage)
+        run_id = start_run(client, create_plan(client))
+        detail = wait_for_run(client, run_id)
         assert detail["run"]["verdict"] == "BLOCKED"
         assert "event storage unavailable" in detail["task_runs"][0]["result"]["summary"]
         model = cast(ScriptedChatModelClient, execution_model_client(container))
         assert len(model.invocations) == 2
         assert sum(entry["phase"] == "started" for entry in read_records(tmp_path)) == (1 if event_stage == "result" else 0)
+        if event_stage == "started":
+            events = client.get(f"/api/runs/{run_id}").json()["events"]
+            assert not any(row["event"]["type"] == "tool.started" for row in events)
 
 
 @pytest.mark.parametrize("recover", [False, True])

@@ -99,7 +99,7 @@ def run_environment_snapshot() -> RunEnvironmentSnapshot:
         execution=build_execution_settings(),
         prompt_fingerprints_by_task_type={TaskType.ACT: "act-v1", TaskType.JUDGE: "judge-v1", TaskType.GOAL: "goal-v1"},
         app_version="0.1.0",
-        execution_protocol_version="12",
+        execution_protocol_version="13",
     )
 
 
@@ -553,6 +553,7 @@ def test_process_boundaries_do_not_restore_obsolete_dependency_ownership() -> No
 def test_graph_state_and_event_vocabulary_have_no_parallel_protocol() -> None:
     assert set(TaskAgentGraphState.__annotations__) == {
         "messages",
+        "tool_results",  # ToolNode's native ToolMessages waiting for the current round to join.
         "cycle_count",
         "model_response_attempt",
         "completion",

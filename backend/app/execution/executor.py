@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from typing import Any, cast
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, RemoveMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -247,9 +247,11 @@ class RunExecutor:
     async def _publish_custom_event(self, event: object, task_event_prefix: str) -> None:
         if isinstance(event, CycleStartedEvent):
             await self.repository.start_cycle(event, dedup_key=f"{task_event_prefix}:{event.cycle_count}:cycle.started")
-        elif isinstance(event, ToolCallEvent):
-            key = f"{task_event_prefix}:{event.cycle_count}:{event.type}:{event.call_id}"
-            await self.repository.append_event(event, dedup_key=key)
+        elif isinstance(event, list) and all(isinstance(tool_event, ToolCallEvent) for tool_event in event):
+            await self.repository.append_events([
+                (tool_event, f"{task_event_prefix}:{tool_event.cycle_count}:{tool_event.type}:{tool_event.call_id}")
+                for tool_event in event
+            ])
         elif isinstance(event, MessageValidationFailedEvent):
             key = f"{task_event_prefix}:validation:{event.message_id}:{event.attempt}"
             await self.repository.append_event(event, dedup_key=key)
@@ -266,14 +268,15 @@ class RunExecutor:
     ) -> None:
         for node_name, update in node_updates.items():
             # Only application-owned publication boundaries expose messages.
-            # ToolNode first writes raw results to State;
-            # after_tools saves images and returns the same-ID public version.
+            # after_tools publishes the prepared receipts after saving their images.
             if not isinstance(update, dict) or node_name not in MESSAGE_PUBLISHING_NODES:
                 continue
             messages = update.get("messages", [])
             if isinstance(messages, BaseMessage):
                 messages = [messages]
-            normalized_messages = add_messages([], cast(Any, messages))
+            # RemoveMessage repairs the provider conversation; the original response stays in the audit.
+            public_messages = [message for message in messages if not isinstance(message, RemoveMessage)]
+            normalized_messages = add_messages([], cast(Any, public_messages))
             message_events: list[tuple[RunEvent, str | None]] = []
             for message in normalized_messages:
                 if not isinstance(message, BaseMessage):
