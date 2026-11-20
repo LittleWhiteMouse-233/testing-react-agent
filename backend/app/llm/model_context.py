@@ -12,17 +12,7 @@ from langchain_core.tools import BaseTool
 from app.domain.execution import ContextTokens, ModelContextSnapshot
 from app.domain.errors import ModelContextBudgetExceeded
 from app.domain.resources import LLMProfileSettings
-from app.resources.static_resources import LOAD_SKILL_TOOL_NAME
-
-
-def _resource_call_sources(message: AIMessage) -> dict[str, str]:
-    sources: dict[str, str] = {}
-    for call in message.tool_calls:
-        if call["name"] in {"read_resource", LOAD_SKILL_TOOL_NAME} and (call_id := call.get("id")):
-            source = call["args"].get("source_id")
-            if isinstance(source, str):
-                sources[call_id] = source
-    return sources
+from app.resources.static_resources import LOAD_SKILL_TOOL_NAME, RESOURCE_READ_TOOL_NAMES, ResourceReadAddress
 
 
 class ModelContextWindow:
@@ -59,7 +49,6 @@ class ModelContextWindow:
         """Partition the exact window accepted by select_messages, including message envelopes."""
         tokens = ContextTokens(tool_definitions=self.estimate_request_tokens([]))
         active_resources: dict[str, set[str]] = {}
-        resource_sources: dict[str, str] = {}
         for message in selected_messages:
             total = self._estimate_tokens([message])
             if isinstance(message, SystemMessage):
@@ -67,7 +56,6 @@ class ModelContextWindow:
             elif isinstance(message, HumanMessage):
                 tokens.user_messages += total
             elif isinstance(message, AIMessage):
-                resource_sources = _resource_call_sources(message)
                 if message.tool_calls or message.invalid_tool_calls:
                     # Preserve the estimator's handling of provider-native call blocks.
                     body = message.content
@@ -86,17 +74,17 @@ class ModelContextWindow:
                 images = sum(block.get("type") == "image" for block in blocks)
                 image_tokens = images * self._model_profile.tokens_per_image
                 tokens.tool_return_nontext += image_tokens
-                is_resource = message.name in {"read_resource", LOAD_SKILL_TOOL_NAME} and isinstance(message.artifact, str)
-                if is_resource and message.name == LOAD_SKILL_TOOL_NAME:
+                resource_address: ResourceReadAddress | None = (
+                    message.artifact if message.name in RESOURCE_READ_TOOL_NAMES and message.status == "success" else None
+                )
+                if resource_address is not None and message.name == LOAD_SKILL_TOOL_NAME:
                     tokens.skill_body += total - image_tokens
                 else:
                     tokens.tool_return_text += total - image_tokens
-                if is_resource and message.status == "success" and not any(
+                if resource_address is not None and not any(
                     block.get("type") == "text" and (block.get("extras") or {}).get("artifact_id") for block in blocks
                 ):
-                    source = resource_sources.get(message.tool_call_id)
-                    if source is not None:
-                        active_resources.setdefault(source, set()).add(cast(str, message.artifact))
+                    active_resources.setdefault(resource_address["source_id"], set()).add(resource_address["uri"])
         return ModelContextSnapshot(input_budget_tokens=self._input_budget_tokens, tokens=tokens,
                                     active_resources={source: sorted(uris) for source, uris in active_resources.items()})
 
@@ -116,17 +104,17 @@ class ModelContextWindow:
             0,
         )
         # Pin each latest successful Skill load together with its AI request and every sibling receipt.
-        resource_sources: dict[str, str] = {}
         skill_rounds: dict[tuple[str, str], range] = {}
         current_round = range(0)
+        current_call_ids: set[str] = set()
         for index, message in enumerate(request_messages):
             if isinstance(message, AIMessage):
                 current_round = range(index, index + 1 + len(message.tool_calls))
-                resource_sources = _resource_call_sources(message)
-            elif (isinstance(message, ToolMessage) and message.name == LOAD_SKILL_TOOL_NAME and message.status == "success"
-                  and isinstance(message.artifact, str) and message.artifact
-                  and (source := resource_sources.get(message.tool_call_id)) is not None):
-                skill_rounds[source, message.artifact] = current_round
+                current_call_ids = {call_id for call in message.tool_calls if (call_id := call.get("id"))}
+            elif (isinstance(message, ToolMessage) and message.name == LOAD_SKILL_TOOL_NAME
+                  and message.tool_call_id in current_call_ids and message.status == "success" and message.artifact is not None):
+                skill_address: ResourceReadAddress = message.artifact
+                skill_rounds[skill_address["source_id"], skill_address["uri"]] = current_round
         required_indices = set(range(prefix_end)) | {index for pinned in skill_rounds.values() for index in pinned}
         required_messages = [message for index, message in enumerate(request_messages) if index in required_indices]
         suffix = trim_messages(

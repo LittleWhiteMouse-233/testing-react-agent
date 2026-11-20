@@ -6,7 +6,7 @@ import base64
 import json
 import mimetypes
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypedDict, runtime_checkable
 from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import url2pathname
 
@@ -31,10 +31,15 @@ from app.domain.resources import (
 from app.resources.mcp import MCPClientProvider
 
 
+class ResourceReadAddress(TypedDict):
+    """The source and resolved URI of a complete read, carried in ToolMessage.artifact."""
+
+    source_id: str
+    uri: str
+
+
 ResourceContent = TextContentBlock | ImageContentBlock
-# LangChain content_and_artifact: the resolved URI stays outside model-visible content.
-ResourceReadResult = tuple[list[ResourceContent], str | None]
-LOAD_SKILL_TOOL_NAME = "load_skill"
+ResourceReadResult = tuple[list[ResourceContent], ResourceReadAddress | None]
 _TEXT_APPLICATION_MIMES = {"application/json", "application/xml", "application/yaml", "application/x-yaml", "application/toml", "application/javascript"}
 
 
@@ -252,7 +257,7 @@ class SkillResourceProvider:
             else:
                 complete_read = False
                 blocks.append(create_text_block(text=f"Unsupported binary resource type: {content.mime_type or 'unknown'}. Only text and images can be read."))
-        return blocks, resolved_uri if complete_read else None
+        return blocks, ResourceReadAddress(source_id=source_id, uri=resolved_uri) if complete_read else None
 
     async def load_skill(self, source_id: str, uri: str, *, runtime: ToolRuntime[ResourceToolContext]) -> ResourceReadResult:
         """Load one SKILL.md into this task's retained instructions; never load attachments.
@@ -293,7 +298,15 @@ class SkillResourceProvider:
         return package_prefix.startswith(prefix) or prefix.startswith(package_prefix)
 
     def build_resource_tools(self) -> tuple[BaseTool, ...]:
-        return tuple(StructuredTool.from_function(coroutine=handler, handle_tool_error=True,
-                                                  response_format="content" if handler == self.list_resources else "content_and_artifact",
-                                                  metadata={"tool_source": "builtin:skill", "repeatable": True})
-                     for handler in (self.load_skill, self.read_resource, self.list_resources))
+        return tuple(
+            StructuredTool.from_function(
+                coroutine=handler, handle_tool_error=True,
+                response_format="content_and_artifact" if handler.__name__ in RESOURCE_READ_TOOL_NAMES else "content",
+                metadata={"tool_source": "builtin:skill", "repeatable": True},
+            )
+            for handler in (self.load_skill, self.read_resource, self.list_resources)
+        )
+
+
+LOAD_SKILL_TOOL_NAME = SkillResourceProvider.load_skill.__name__
+RESOURCE_READ_TOOL_NAMES = frozenset({SkillResourceProvider.read_resource.__name__, LOAD_SKILL_TOOL_NAME})

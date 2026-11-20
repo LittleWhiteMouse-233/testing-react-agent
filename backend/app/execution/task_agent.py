@@ -49,6 +49,7 @@ from app.artifacts import ArtifactStore
 from app import llm
 from app.llm import ChatModelClient, should_retry_model_call
 from app.resources.prompts import PromptCatalog, PromptDefinition
+from app.resources.static_resources import RESOURCE_READ_TOOL_NAMES
 
 
 _JSON_VALUE = TypeAdapter(JsonValue)
@@ -457,15 +458,15 @@ class _TaskRuntime:
                 )})
         except Exception as exc:
             raise ToolCallError("Tool result processing failed") from exc
-        resource_uri = result.artifact if result.name in {"read_resource", "load_skill"} and isinstance(result.artifact, str) else None
-        return result.model_copy(update={"content": content, "artifact": resource_uri})
+        resource_address = result.artifact if result.name in RESOURCE_READ_TOOL_NAMES else None
+        return result.model_copy(update={"content": content, "artifact": resource_address})
 
-    async def after_tools(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
-        request = state["messages"][-1]
-        assert isinstance(request, AIMessage)
-        results_by_id = {result.tool_call_id: result for result in state["tool_results"]}
+    async def _prepare_tool_receipts(
+        self, tool_calls: list[ToolCall], tool_results: list[ToolMessage], *, cycle_count: int, writer: StreamWriter,
+    ) -> list[ToolMessage]:
+        results_by_id = {result.tool_call_id: result for result in tool_results}
         receipts: list[ToolMessage] = []
-        for call in request.tool_calls:
+        for call in tool_calls:
             call_id = cast(str, call["id"])
             if call_id in self.tool_call_errors:
                 continue
@@ -478,7 +479,15 @@ class _TaskRuntime:
                 self.tool_call_errors[call_id] = exc
                 continue
             if result.status == "success":
-                writer([self._tool_event("tool.succeeded", call, state["cycle_count"])])
+                writer([self._tool_event("tool.succeeded", call, cycle_count)])
+        return receipts
+
+    async def after_tools(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
+        request = state["messages"][-1]
+        assert isinstance(request, AIMessage)
+        receipts = await self._prepare_tool_receipts(
+            request.tool_calls, state["tool_results"], cycle_count=state["cycle_count"], writer=writer,
+        )
         update: dict[str, object] = {"route": "cycle_guard", "tool_results": Overwrite([]), "messages": receipts}
         if self.tool_call_errors:
             return update

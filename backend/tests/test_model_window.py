@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
@@ -299,11 +299,16 @@ def test_system_prompt_is_never_silently_trimmed() -> None:
         )
 
 
-def skill_messages(call_id: str, body: str, *, uri: str = "skill://parent/SKILL.md", status: str = "success") -> list[AnyMessage]:
-    return [AIMessage(id=f"ai-{call_id}", content="", tool_calls=[{
-        "id": call_id, "name": "load_skill", "args": {"source_id": "mcp:fixture", "uri": uri},
-    }]), ToolMessage(id=f"tool-{call_id}", name="load_skill", tool_call_id=call_id, content=body,
-                    artifact=uri if status == "success" else None, status=status)]  # type: ignore[arg-type]
+def skill_messages(
+    call_id: str, body: str, *, source_id: str = "mcp:fixture", uri: str = "skill://parent/SKILL.md",
+    status: Literal["success", "error"] = "success",
+) -> tuple[AIMessage, ToolMessage]:
+    address = {"source_id": source_id, "uri": uri}
+    return (
+        AIMessage(id=f"ai-{call_id}", content="", tool_calls=[{"id": call_id, "name": "load_skill", "args": address}]),
+        ToolMessage(id=f"tool-{call_id}", name="load_skill", tool_call_id=call_id, content=body,
+                    artifact=address if status == "success" else None, status=status),
+    )
 
 
 def test_loaded_skills_survive_trimming_with_latest_successful_version() -> None:
@@ -313,7 +318,6 @@ def test_loaded_skills_survive_trimming_with_latest_successful_version() -> None
     messages.extend(skill_messages("child", "Child Skill instructions", uri="skill://parent/child/SKILL.md"))
     messages.extend(skill_messages("failed", "Cannot load", status="error"))
     unsupported = skill_messages("unsupported", "Unsupported binary resource type")
-    assert isinstance(unsupported[1], ToolMessage)
     unsupported[1].artifact = None
     messages.extend(unsupported)
     messages.extend([
@@ -342,16 +346,26 @@ def test_loaded_skill_over_budget_blocks_instead_of_losing_instructions() -> Non
 
 def test_parallel_skill_load_retains_all_sibling_receipts_across_reused_call_ids() -> None:
     prefix = [SystemMessage(content="rules"), HumanMessage(content="task")]
-    skill_a = skill_messages("reused", "Instructions A")
-    skill_b = skill_messages("second", "Instructions B", uri="skill://child/SKILL.md")
-    assert isinstance(skill_a[0], AIMessage) and isinstance(skill_b[0], AIMessage)
+    shared_uri = "skill://parent/SKILL.md"
+    child_uri = "skill://child/SKILL.md"
+    superseded = skill_messages("old", "Original instructions", uri=shared_uri)
+    other_source = skill_messages("other", "Another source's instructions", source_id="mcp:other", uri=shared_uri)
+    reload_call, reload_result = skill_messages("reused", "Updated instructions", uri=shared_uri)
+    child_call, child_result = skill_messages("second", "Child instructions", uri=child_uri)
     sibling_call, sibling_result = observation_messages("third", "Observed alongside the Skills")
-    skill_round = [AIMessage(content="", tool_calls=[*skill_a[0].tool_calls, *skill_b[0].tool_calls, *sibling_call.tool_calls]),
-                   skill_a[1], skill_b[1], sibling_result]
+    skill_round = [AIMessage(content="", tool_calls=[*reload_call.tool_calls, *child_call.tool_calls, *sibling_call.tool_calls]),
+                   reload_result, child_result, sibling_result]
+    stale_call, stale_result = observation_messages("reused", "stale" * 2_000)
+    stale_result.id = "tool-stale"  # Each execution produces a distinct graph message.
     latest_round = observation_messages("latest", "Current state")
     window = ModelContextWindow(model_profile=model_profile(context_window_tokens=3_000), tools=())
-    selected = window.select_messages([*prefix, *skill_round, *observation_messages("reused", "stale" * 2_000), *latest_round])
-    assert selected == [*prefix, *skill_round, *latest_round]
+    selected = window.select_messages([
+        *prefix, *superseded, *other_source, *skill_round, stale_call, stale_result, *latest_round,
+    ])
+    assert selected == [*prefix, *other_source, *skill_round, *latest_round]
+    assert window.build_context_snapshot(selected).active_resources == {
+        "mcp:fixture": [child_uri, shared_uri], "mcp:other": [shared_uri],
+    }
 
 
 @pytest.mark.parametrize("history_rounds", [1, 3])
@@ -460,8 +474,8 @@ def test_resource_activation_requires_one_complete_selected_read():
     def read(call_id: str, body: str | list[str | dict[str, Any]]) -> list[AnyMessage]:
         return [
             AIMessage(content="reading", tool_calls=[{"id": call_id, "name": "read_resource",
-                      "args": {"source_id": "local", "uri": uri}}]),
-            ToolMessage(name="read_resource", tool_call_id=call_id, content=body, artifact=uri),
+                      "args": {"source_id": "local", "uri": "guide", "base_uri": "file:///docs/"}}]),
+            ToolMessage(name="read_resource", tool_call_id=call_id, content=body, artifact={"source_id": "local", "uri": uri}),
         ]
 
     first = read("first", [

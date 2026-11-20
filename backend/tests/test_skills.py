@@ -185,10 +185,11 @@ async def test_mcp_manifest_nested_resources_and_source_bound_reads(tmp_path: Pa
         "skill://parent/_manifest", "skill://parent/child/_manifest",
     ]
     assert len(child.templates) == 1
-    loaded, _ = await provider.load_skill("mcp:fixture", "skill://parent/child/SKILL.md", runtime=resource_runtime(provider, resource_catalog=catalog))
+    loaded, skill_address = await provider.load_skill("mcp:fixture", "skill://parent/child/SKILL.md", runtime=resource_runtime(provider, resource_catalog=catalog))
+    assert skill_address == {"source_id": "mcp:fixture", "uri": "skill://parent/child/SKILL.md"}
     assert any(block.get("text") == "![example](assets/example.png)" for block in loaded)
-    images, resolved_uri = await provider.read_resource("mcp:fixture", "assets/example.png", "skill://parent/child/SKILL.md", runtime=resource_runtime(provider, resource_catalog=catalog))
-    assert resolved_uri == "skill://parent/child/assets/example.png"
+    images, image_address = await provider.read_resource("mcp:fixture", "assets/example.png", "skill://parent/child/SKILL.md", runtime=resource_runtime(provider, resource_catalog=catalog))
+    assert image_address == {"source_id": "mcp:fixture", "uri": "skill://parent/child/assets/example.png"}
     assert any(block["type"] == "image" and block.get("base64") == PNG_BASE64 for block in images)
     assert any(block.get("text") == "Manual text" for block in (await provider.read_resource("mcp:fixture", "doc://manual", runtime=resource_runtime(provider, resource_catalog=catalog)))[0])
     assert "Unsupported binary" in str(await provider.read_resource("mcp:fixture", "doc://binary", runtime=resource_runtime(provider, resource_catalog=catalog)))
@@ -293,8 +294,9 @@ async def test_known_unsupported_local_mime_does_not_read_bytes(tmp_path: Path, 
         pytest.fail("Known unsupported resource must not read file bytes")
 
     monkeypatch.setattr(Path, "read_bytes", unexpected_read)
-    result = await provider.read_resource("local", document.as_uri(), runtime=resource_runtime(provider, resource_catalog=catalog))
-    assert "application/pdf" in str(result) and "Unsupported" in str(result)
+    blocks, read_address = await provider.read_resource("local", document.as_uri(), runtime=resource_runtime(provider, resource_catalog=catalog))
+    assert read_address is None
+    assert "application/pdf" in str(blocks) and "Unsupported" in str(blocks)
 
 
 @pytest.mark.asyncio
@@ -442,6 +444,6 @@ async def test_partial_resource_read_does_not_activate_catalog_entry(tmp_path: P
     ]})
     provider = SkillResourceProvider(tmp_path / "skills", await load_mcp_client_provider(config))
     catalog = await provider.discover_resources()
-    blocks, read_uri = await provider.read_resource("mcp:fixture", uri, runtime=resource_runtime(provider, resource_catalog=catalog))
-    assert read_uri is None
+    blocks, read_address = await provider.read_resource("mcp:fixture", uri, runtime=resource_runtime(provider, resource_catalog=catalog))
+    assert read_address is None
     assert any(block.get("text") == "readable section" for block in blocks)
