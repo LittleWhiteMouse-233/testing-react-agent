@@ -429,8 +429,8 @@ async def test_parallel_planning_reads_stream_individually_and_return_in_request
         (1, "planning-1"), (1, "planning-2"), (2, "planning-1"),
     ]
     completed = [event for event in progress if event["type"] == "planning.tool_completed"]
-    assert [(event.get("tool_call_id"), event.get("status")) for event in completed] == [
-        ("planning-2", "success"), ("planning-1", "error"), ("planning-1", "success"),
+    assert [(event["cycle_count"], event.get("tool_call_id"), event.get("status")) for event in completed] == [
+        (1, "planning-2", "success"), (1, "planning-1", "error"), (2, "planning-1", "success"),
     ]
     assert "timed out" in (completed[1].get("reason") or "")
     receipts = [message for message in model.invocations[1] if isinstance(message, ToolMessage)]

@@ -185,11 +185,11 @@ class PlanningGraph:
         ]
         result: PlanDraft | None = None
         error: str | None = None
-        cycle_count = 0
         initial_state = PlanningGraphState(
             messages=initial_messages, tool_results=[], cycle_count=0, consecutive_errors=0,
             result=None, error=None, route="cycle_guard",
         )
+        cycle_count = initial_state["cycle_count"]
         try:
             with tracing_context(enabled=False):
                 async for part in self._build(model_client, planning_context, resource_tools).compile().astream(
@@ -199,13 +199,13 @@ class PlanningGraph:
                     stream_mode=["updates", "custom"], version="v2",
                 ):
                     if part["type"] == "custom" and on_progress is not None:
-                        progress = cast(PlanningProgress, part["data"])
-                        cycle_count = progress["cycle_count"]
-                        await on_progress(progress)
+                        await on_progress(cast(PlanningProgress, part["data"]))
                     elif part["type"] == "updates":
                         for update in part["data"].values():
                             if not isinstance(update, dict):
                                 continue
+                            if "cycle_count" in update:
+                                cycle_count = update["cycle_count"]
                             tool_results = update.get("tool_results")
                             if on_progress is not None and isinstance(tool_results, list):
                                 for receipt in cast(list[ToolMessage], tool_results):
