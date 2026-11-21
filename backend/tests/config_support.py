@@ -46,7 +46,7 @@ def app_config_values(
         "skills_dir": (root / "skills").as_posix(),
         "capability_discovery_timeout_seconds": 120,
         "planning": {
-            "max_cycles": 20, "model_response_max_attempts": 3,
+            "max_cycles": 20, "max_tool_calls_per_round": 4, "model_response_max_attempts": 3,
             "model_call_max_attempts": 3, "tool_call_timeout_seconds": 120,
             **(planning or {}),
         },

@@ -256,7 +256,7 @@ def test_planning_finishes_with_its_original_model_after_settings_change(tmp_pat
                     profile.pop("api_key_configured")
                     profile.update(id="next-model", model="next-deterministic")
                     draft["llm"].update(planning_model_id="next-model", execution_model_id="next-model")
-                    draft["planning"].update(max_cycles=8, model_response_max_attempts=2, model_call_max_attempts=4, tool_call_timeout_seconds=25)
+                    draft["planning"].update(max_cycles=8, max_tool_calls_per_round=1, model_response_max_attempts=2, model_call_max_attempts=4, tool_call_timeout_seconds=25)
                     draft["capability_discovery_timeout_seconds"] = 30
                     saved = await api.put("/api/settings", json={"version": snapshot["version"], "settings": draft})
                     assert saved.status_code == 200, saved.text
@@ -268,8 +268,9 @@ def test_planning_finishes_with_its_original_model_after_settings_change(tmp_pat
                 assert next_plan.planning_context.planning_model.id == "next-model"
                 assert next_plan.planning_context.planning_model.model == "next-deterministic"
                 assert old_plan.planning_context.planning_setting.max_cycles == 20
+                assert old_plan.planning_context.planning_setting.max_tool_calls_per_round == 4
                 assert next_plan.planning_context.planning_setting.model_dump() == {
-                    "max_cycles": 8, "model_response_max_attempts": 2,
+                    "max_cycles": 8, "max_tool_calls_per_round": 1, "model_response_max_attempts": 2,
                     "model_call_max_attempts": 4, "tool_call_timeout_seconds": 25,
                 }
                 assert "capability_discovery_timeout_seconds" not in next_plan.planning_context.model_dump()

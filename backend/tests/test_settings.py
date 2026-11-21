@@ -33,12 +33,13 @@ async def test_planning_and_discovery_settings_update_without_restart(tmp_path: 
     original = service.current
     draft = original.model_dump()
     draft["planning"] = {
-        "max_cycles": 7, "model_response_max_attempts": 2,
+        "max_cycles": 7, "max_tool_calls_per_round": 2, "model_response_max_attempts": 2,
         "model_call_max_attempts": 4, "tool_call_timeout_seconds": 15,
     }
     draft["capability_discovery_timeout_seconds"] = 25
     await service.update(config.SettingsContent[LLMProfileSettings].model_validate(draft), version=service.version)
     assert service.current.planning.max_cycles == 7
+    assert service.current.planning.max_tool_calls_per_round == 2
     assert service.current.planning.model_call_max_attempts == 4
     assert service.current.capability_discovery_timeout_seconds == 25
     assert original.planning.max_cycles == 20

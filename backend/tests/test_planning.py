@@ -29,9 +29,10 @@ from app.domain.errors import PlanningFailure
 from app.domain.planning import TestCaseContent as CaseContent, TestPlanPlanningContext as PlanningContext
 from app.domain.resources import CapabilityCatalog, CapabilityColumnSnapshot, ResourceCatalogSnapshot, ToolCatalogSnapshot
 from app.llm import ChatModelClient, RealChatModelClient, ScriptedChatModelClient
-from app.planning.graph import PlanDraft, PlanningGraph
+from app.planning.graph import PlanDraft, PlanningGraph, PlanningProgress
 from app.resources.prompts import PromptCatalog
-from mcp_support import PNG_BASE64, build_client, read_records
+from app.resources.static_resources import SkillResourceProvider
+from mcp_support import PNG_BASE64, build_client, load_mcp_client_provider, read_records, resource_runtime, tool_round, write_mcp_config
 from config_support import build_model_profile, build_planning_settings
 
 
@@ -75,6 +76,7 @@ def test_planning_empty_selection_freezes_its_own_settings(tmp_path: Path) -> No
         assert response.status_code == 201, response.text
         context = response.json()["planning_context"]
         assert context["planning_setting"]["max_cycles"] == 7
+        assert context["planning_setting"]["max_tool_calls_per_round"] == 4
         assert context["planning_setting"]["model_call_max_attempts"] == 3
         assert context["capability_catalog"]["columns"] == [{"id": "local:other", "selected": False}]
         assert all(tool["source_id"].startswith("builtin:") for tool in context["capability_catalog"]["tool_catalog"]["tools"])
@@ -238,9 +240,6 @@ def test_planning_retry_keeps_current_context_and_failure_creates_no_version(tmp
 
 
 async def planning_resource_tools(root: Path) -> tuple[BaseTool, ...]:
-    from app.resources.static_resources import SkillResourceProvider
-    from mcp_support import write_mcp_config, load_mcp_client_provider
-
     clients = await load_mcp_client_provider(write_mcp_config(root, [], servers=()))
     return SkillResourceProvider(root / "skills", clients).build_resource_tools()
 
@@ -257,11 +256,12 @@ async def test_real_planning_tool_calling_validates_finish(
         requests.append(request)
         payload = json.loads(request.content)
         assert "response_format" not in payload
+        assert payload["parallel_tool_calls"] is True
         assert {entry["function"]["name"] for entry in payload["tools"]} == {
             "finish_plan", "load_skill", "list_resources", "read_resource",
         }
         initial_input = json.loads(payload["messages"][1]["content"])
-        assert "max_cycles" not in initial_input and "planning_setting" not in initial_input
+        assert not {"max_cycles", "max_tool_calls_per_round", "planning_setting"}.intersection(initial_input)
         arguments = {"title": "缺少任务"} if len(requests) <= invalid_attempts else expected_plan.model_dump(mode="json")
         return httpx.Response(200, json={
             "id": "planning-response", "object": "chat.completion", "created": 0, "model": "test",
@@ -302,6 +302,7 @@ async def test_malformed_planning_call_is_corrected_with_valid_message_history(
             # Providers reject an unresolved malformed call in the next request.
             assert all(not message.get("tool_calls") for message in payload["messages"])
             assert payload["messages"][-1]["role"] == "user"
+        assert payload["parallel_tool_calls"] is False
         arguments = "{" if request_count == 1 and malformed_json else expected_draft().model_dump_json()
         call_id = "" if request_count == 1 and not malformed_json else f"finish-{request_count}"
         return httpx.Response(200, json={
@@ -317,7 +318,7 @@ async def test_malformed_planning_call_is_corrected_with_valid_message_history(
         monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=http_client))
         profile = build_model_profile(mode="real", model="test", base_url="https://model.invalid/v1", api_key="test-key")
         result = await PlanningGraph(None).generate(
-            graph_context().model_copy(update={"planning_model": profile}), model_client=RealChatModelClient(profile),
+            graph_context(max_tool_calls_per_round=1).model_copy(update={"planning_model": profile}), model_client=RealChatModelClient(profile),
             resource_tools=await planning_resource_tools(tmp_path),
         )
     assert result == expected_draft() and request_count == 2
@@ -328,8 +329,6 @@ async def test_malformed_planning_call_is_corrected_with_valid_message_history(
 async def test_planning_model_retries_remain_in_one_cycle(
     monkeypatch: pytest.MonkeyPatch, failure: str, transport_attempts: int,
 ) -> None:
-    from app.planning.graph import PlanningProgress
-
     requests: list[httpx.Request] = []
 
     async def respond(request: httpx.Request) -> httpx.Response:
@@ -375,7 +374,7 @@ async def test_planning_uses_configured_limit_and_can_finish_on_last_cycle(
 async def test_successful_resource_read_resets_consecutive_corrections(tmp_path: Path) -> None:
     model = ScriptedChatModelClient(build_model_profile(), planning_turns=[
         AIMessage(content="missing call"), AIMessage(content="missing call"),
-        planning_turn(2, "list_resources", {}),
+        tool_round(planning_turn(2, "list_resources", {}), planning_turn(3, "list_resources", {})),
         AIMessage(content="missing call"), AIMessage(content="missing call"),
         planning_turn(5, "finish_plan", expected_draft().model_dump(mode="json")),
     ])
@@ -383,38 +382,116 @@ async def test_successful_resource_read_resets_consecutive_corrections(tmp_path:
     assert result == expected_draft() and len(model.invocations) == 6
 
 
-async def test_resource_timeout_is_reported_without_replaying_the_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tools = await planning_resource_tools(tmp_path)
-    invocation_count = 0
-    cancelled = asyncio.Event()
+async def test_parallel_planning_reads_stream_individually_and_return_in_request_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "skills"
+    root.mkdir()
+    slow, fast = root / "slow.txt", root / "fast.txt"
+    slow.write_text("slow reference", encoding="utf-8")
+    fast.write_text("fast reference", encoding="utf-8")
+    clients = await load_mcp_client_provider(write_mcp_config(tmp_path, [], servers=()))
+    provider = SkillResourceProvider(root, clients)
+    catalog = resource_runtime(provider, resource_catalog=await provider.discover_resources()).context.capability_catalog
+    context = graph_context(max_cycles=2, tool_call_timeout_seconds=1).model_copy(update={"capability_catalog": catalog})
+    read_contents = provider._read_resource_contents
+    reads: list[str] = []
+    slow_started = asyncio.Event()
+    slow_ended = asyncio.Event()
 
-    async def stalled_read(**_arguments):
-        nonlocal invocation_count
-        invocation_count += 1
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.set()
+    async def read_reference(source_id: str, uri: str):
+        reads.append(uri)
+        if uri == slow.as_uri():
+            slow_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                slow_ended.set()
+        await slow_started.wait()
+        return await read_contents(source_id, uri)
 
-    monkeypatch.setattr(next(available_tool for available_tool in tools if available_tool.name == "list_resources"), "coroutine", stalled_read)
+    monkeypatch.setattr(provider, "_read_resource_contents", read_reference)
     model = ScriptedChatModelClient(build_model_profile(), planning_turns=[
-        planning_turn(1, "list_resources", {}),
-        planning_turn(2, "finish_plan", expected_draft().model_dump(mode="json")),
+        tool_round(planning_turn(1, "read_resource", {"source_id": "local", "uri": slow.as_uri()}),
+                   planning_turn(2, "read_resource", {"source_id": "local", "uri": fast.as_uri()})),
+        planning_turn(1, "finish_plan", expected_draft().model_dump(mode="json")),
     ])
-    progress: list[dict] = []
+    progress: list[PlanningProgress] = []
 
-    async def record_progress(event) -> None:
+    async def record_progress(event: PlanningProgress) -> None:
+        if event["type"] == "planning.tool_completed" and event.get("tool_call_id") == "planning-2":
+            assert slow_started.is_set() and not slow_ended.is_set()
         progress.append(event)
 
     result = await PlanningGraph(None).generate(
-        graph_context(tool_call_timeout_seconds=0.02), model_client=model, resource_tools=tools,
-        on_progress=record_progress,
+        context, model_client=model, resource_tools=provider.build_resource_tools(), on_progress=record_progress,
     )
-    assert result == expected_draft() and invocation_count == 1 and cancelled.is_set()
+    assert result == expected_draft() and sorted(reads) == [fast.as_uri(), slow.as_uri()] and slow_ended.is_set()
+    assert [(event["cycle_count"], event.get("tool_call_id")) for event in progress if event["type"] == "planning.tool_started"] == [
+        (1, "planning-1"), (1, "planning-2"), (2, "planning-1"),
+    ]
     completed = [event for event in progress if event["type"] == "planning.tool_completed"]
-    assert [event["status"] for event in completed] == ["error", "success"]
-    assert "timed out" in completed[0]["reason"]
-    assert "timed out" in str(model.invocations[1])
+    assert [(event.get("tool_call_id"), event.get("status")) for event in completed] == [
+        ("planning-2", "success"), ("planning-1", "error"), ("planning-1", "success"),
+    ]
+    assert "timed out" in (completed[1].get("reason") or "")
+    receipts = [message for message in model.invocations[1] if isinstance(message, ToolMessage)]
+    assert [(receipt.tool_call_id, receipt.status) for receipt in receipts] == [("planning-1", "error"), ("planning-2", "success")]
+    assert "timed out" in receipts[0].text and "fast reference" in receipts[1].text
+    assert receipts[1].artifact == {"source_id": "local", "uri": fast.as_uri()}
+
+
+@pytest.mark.parametrize("rounds", [1, 2])
+async def test_mixed_planning_errors_consume_one_correction_per_round(tmp_path: Path, rounds: int) -> None:
+    mixed = tool_round(planning_turn(1, "read_resource", {}), planning_turn(2, "load_skill", {}),
+                       planning_turn(3, "list_resources", {}))
+    model = ScriptedChatModelClient(build_model_profile(), planning_turns=[
+        *([mixed] * rounds), planning_turn(4, "finish_plan", expected_draft().model_dump(mode="json")),
+    ])
+    graph = PlanningGraph(None)
+    context = graph_context(model_response_max_attempts=2)
+    tools = await planning_resource_tools(tmp_path)
+    if rounds == 1:
+        assert await graph.generate(context, model_client=model, resource_tools=tools) == expected_draft()
+    else:
+        with pytest.raises(PlanningFailure, match="纠错额度耗尽"):
+            await graph.generate(context, model_client=model, resource_tools=tools)
+    assert len(model.invocations) == 2
+    receipts = [message for message in model.invocations[1] if isinstance(message, ToolMessage)]
+    assert [receipt.status for receipt in receipts] == ["error", "error", "success"]
+
+
+@pytest.mark.parametrize("calls,limit,pairable", [
+    ([], 4, True),
+    ([(1, "list_resources"), (2, "list_resources")], 1, True),
+    ([(1, "list_resources"), (2, "list_resources"), (3, "list_resources")], 2, True),
+    ([(1, "finish_plan"), (2, "list_resources")], 4, True),
+    ([(1, "list_resources"), (2, "unknown")], 4, True),
+    ([(1, "list_resources"), (1, "load_skill")], 4, False),
+])
+async def test_invalid_planning_batch_starts_no_tools_and_repairs_history(
+    tmp_path: Path, calls: list[tuple[int, str]], limit: int, pairable: bool,
+) -> None:
+    invalid = tool_round(*(planning_turn(index, name, {}) for index, name in calls))
+    model = ScriptedChatModelClient(build_model_profile(), planning_turns=[
+        invalid, planning_turn(1, "finish_plan", expected_draft().model_dump(mode="json")),
+    ])
+    progress: list[PlanningProgress] = []
+
+    async def record(event: PlanningProgress) -> None:
+        progress.append(event)
+
+    assert await PlanningGraph(None).generate(
+        graph_context(max_tool_calls_per_round=limit), model_client=model,
+        resource_tools=await planning_resource_tools(tmp_path), on_progress=record,
+    ) == expected_draft()
+    assert [event["cycle_count"] for event in progress if event["type"] == "planning.response_invalid"] == [1]
+    assert [event["cycle_count"] for event in progress if event["type"] == "planning.tool_started"] == [2]
+    history = model.invocations[1]
+    assert isinstance(history[-1], HumanMessage)
+    if len(calls) > limit:
+        assert str(limit) not in history[-1].text
+    assert any(isinstance(message, AIMessage) for message in history) == pairable
+    repairs = [message for message in history if isinstance(message, ToolMessage)]
+    assert [message.tool_call_id for message in repairs] == ([f"planning-{index}" for index, _ in calls] if pairable else [])
 
 
 def test_planning_reads_skills_and_resources_without_executing_mcp_tools(tmp_path: Path) -> None:
@@ -429,14 +506,22 @@ def test_planning_reads_skills_and_resources_without_executing_mcp_tools(tmp_pat
     skill_entry.write_text("---\nname: Display\ndescription: Display planning references\n---\nUNIQUE-SKILL-BODY\nRead rules.md.", encoding="utf-8")
     (skill_root / "rules.md").write_text("UNIQUE-REFERENCE-BODY: require an observable readable title.", encoding="utf-8")
     (skill_root / "reference.png").write_bytes(base64.b64decode(PNG_BASE64))
+    remote_docs = {"doc://fixture/guide": "Interface guide", "doc://fixture/spec": "Display specification"}
+    client = build_client(tmp_path)
+    write_mcp_config(tmp_path, [], resources=[{"uri": uri, "name": title} for uri, title in remote_docs.items()],
+                     resource_contents={uri: [{"uri": uri, "text": title}] for uri, title in remote_docs.items()})
     model = ScriptedChatModelClient(build_model_profile(), planning_turns=[
-        planning_turn(1, "load_skill", {"source_id": "local", "uri": skill_entry.as_uri()}),
-        planning_turn(2, "read_resource", {"source_id": "local", "uri": "rules.md", "base_uri": skill_entry.as_uri()}),
-        planning_turn(3, "list_resources", {"source_id": "local"}),
-        planning_turn(4, "read_resource", {"source_id": "local", "uri": "reference.png", "base_uri": skill_entry.as_uri()}),
-        planning_turn(5, "finish_plan", expected_draft().model_dump(mode="json")),
+        tool_round(planning_turn(1, "load_skill", {"source_id": "local", "uri": skill_entry.as_uri()}),
+                   planning_turn(2, "list_resources", {"source_id": "mcp:fixture"})),
+        tool_round(
+            planning_turn(3, "read_resource", {"source_id": "local", "uri": "rules.md", "base_uri": skill_entry.as_uri()}),
+            planning_turn(4, "read_resource", {"source_id": "local", "uri": "reference.png", "base_uri": skill_entry.as_uri()}),
+            *(planning_turn(index, "read_resource", {"source_id": "mcp:fixture", "uri": uri})
+              for index, uri in enumerate(remote_docs, start=5)),
+        ),
+        planning_turn(7, "finish_plan", expected_draft().model_dump(mode="json")),
     ])
-    with build_client(tmp_path) as client, pytest.MonkeyPatch.context() as patch:
+    with client, pytest.MonkeyPatch.context() as patch:
         patch.setattr(tool_resources, "as_langchain_tool", reject_assembly)
         install_model(client, model, patch)
         case = client.post("/api/test-cases", json={"name": "资源规划", "source_text": "检查标题"}).json()
@@ -444,12 +529,16 @@ def test_planning_reads_skills_and_resources_without_executing_mcp_tools(tmp_pat
             "planning_request_id": str(uuid4()), "selected_columns": capability_selection(client),
         })
         assert response.status_code == 201, response.text
-        assert len(model.invocations) == 5
+        assert len(model.invocations) == 3
         initial = json.loads(str(model.invocations[0][1].content))
         assert {entry["name"] for entry in initial["execution_tools"]} == {"fixture_inspect"}
         assert "UNIQUE-SKILL-BODY" not in str(model.invocations[0])
         assert "UNIQUE-SKILL-BODY" in str(model.invocations[-1])
         assert "UNIQUE-REFERENCE-BODY" in str(model.invocations[-1])
+        remote_reads = [receipt for receipt in model.invocations[-1] if isinstance(receipt, ToolMessage)
+                        and receipt.name == "read_resource" and receipt.artifact["source_id"] == "mcp:fixture"]
+        assert [receipt.artifact["uri"] for receipt in remote_reads] == list(remote_docs)
+        assert all(remote_docs[receipt.artifact["uri"]] in receipt.text for receipt in remote_reads)
         assert any(block["type"] == "image" and block.get("base64") == PNG_BASE64
                    for message in model.invocations[-1] for block in message.content_blocks)
         assert "UNIQUE-REFERENCE-BODY" not in response.text and PNG_BASE64 not in response.text

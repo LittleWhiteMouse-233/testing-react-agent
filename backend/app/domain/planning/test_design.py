@@ -38,10 +38,11 @@ class PlanningSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    max_cycles: int = Field(ge=1, le=100, title="规划决策轮次上限", description="每次规划允许的模型决策轮数，包含资源读取及最终提交。")
-    model_response_max_attempts: int = Field(ge=1, le=10, title="规划连续纠错次数", description="连续无效模型响应和可纠正工具错误共用的次数。")
     model_call_max_attempts: int = Field(ge=1, le=10, title="规划模型传输尝试次数", description="单轮模型传输的最多尝试次数，包含首次。")
+    model_response_max_attempts: int = Field(ge=1, le=10, title="规划连续纠错次数", description="连续无效模型响应和可纠正工具错误共用的次数。")
+    max_tool_calls_per_round: int = Field(strict=True, ge=1, title="规划每轮工具调用上限", description="每个规划决策轮允许的调用总数，1 表示串行，每次重复读取也计一次。")
     tool_call_timeout_seconds: float = Field(gt=0, title="规划工具交互超时", description="每次规划工具完整交互的超时秒数。")
+    max_cycles: int = Field(ge=1, le=100, title="规划决策轮次上限", description="每次规划允许的模型决策轮数，包含资源读取及最终提交。")
 
 
 class TestCaseContent(BaseModel):

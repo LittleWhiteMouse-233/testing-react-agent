@@ -495,13 +495,13 @@
           }
         },
         "required": [
-          "tool_call_timeout_seconds",
-          "max_tool_calls_per_round",
-          "repeatable_tools",
-          "goal_max_failures",
-          "image_history_rounds",
           "model_call_max_attempts",
           "model_response_max_attempts",
+          "max_tool_calls_per_round",
+          "repeatable_tools",
+          "tool_call_timeout_seconds",
+          "image_history_rounds",
+          "goal_max_failures",
           "max_cycles_by_task_type"
         ],
         "title": "ExecutionSettings",
@@ -1348,7 +1348,7 @@
       },
       "PlanningResponseInvalidEvent": {
         "additionalProperties": false,
-        "description": "模型未给出一个可用工具调用，应用反馈后继续决策。",
+        "description": "本轮工具调用组合无效，应用反馈后继续决策。",
         "properties": {
           "cycle_count": {
             "minimum": 1.0,
@@ -1404,6 +1404,12 @@
             "title": "规划决策轮次上限",
             "type": "integer"
           },
+          "max_tool_calls_per_round": {
+            "description": "每个规划决策轮允许的调用总数，1 表示串行，每次重复读取也计一次。",
+            "minimum": 1.0,
+            "title": "规划每轮工具调用上限",
+            "type": "integer"
+          },
           "model_call_max_attempts": {
             "description": "单轮模型传输的最多尝试次数，包含首次。",
             "maximum": 10.0,
@@ -1427,6 +1433,7 @@
         },
         "required": [
           "max_cycles",
+          "max_tool_calls_per_round",
           "model_response_max_attempts",
           "model_call_max_attempts",
           "tool_call_timeout_seconds"

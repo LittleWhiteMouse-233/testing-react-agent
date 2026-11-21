@@ -222,6 +222,17 @@ def test_execution_parameters_reject_invalid_values(tmp_path: Path, parameter: s
         config.get_settings(write_app_config(tmp_path, configuration))
 
 
+@pytest.mark.parametrize("limit", [None, 0, True, "4", 1.0])
+def test_planning_requires_a_positive_tool_call_limit(tmp_path: Path, limit: int | float | str | None) -> None:
+    configuration = app_config_values(tmp_path)
+    if limit is None:
+        configuration["planning"].pop("max_tool_calls_per_round", None)
+    else:
+        configuration["planning"]["max_tool_calls_per_round"] = limit
+    with pytest.raises(ValidationError, match="max_tool_calls_per_round"):
+        config.get_settings(write_app_config(tmp_path, configuration))
+
+
 @pytest.mark.parametrize("route", ["planning_model_id", "execution_model_id"])
 def test_model_routes_use_ids_from_the_same_file(tmp_path: Path, route: str) -> None:
     configuration = app_config_values(tmp_path, llm={route: "default"})

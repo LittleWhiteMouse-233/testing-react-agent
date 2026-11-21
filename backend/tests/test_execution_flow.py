@@ -34,12 +34,8 @@ from app.llm.test_fake import ScriptedChatModel
 from app.resources.prompts import PromptCatalog
 from mcp_support import (
     PNG_BASE64, build_client, create_plan, finish_turn, image_block, read_records,
-    replay_call, start_run, text_block, tool_turn, wait_for_run, write_mcp_config,
+    replay_call, start_run, text_block, tool_round, tool_turn, wait_for_run, write_mcp_config,
 )
-
-
-def tool_round(*decisions: AIMessage) -> AIMessage:
-    return AIMessage(content="Independent tool calls", tool_calls=[call for decision in decisions for call in decision.tool_calls])
 
 
 def test_run_accepts_repeatable_calls_and_counts_mixed_results_by_round(tmp_path: Path) -> None:

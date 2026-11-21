@@ -943,7 +943,7 @@ export interface components {
         };
         /**
          * PlanningResponseInvalidEvent
-         * @description 模型未给出一个可用工具调用，应用反馈后继续决策。
+         * @description 本轮工具调用组合无效，应用反馈后继续决策。
          */
         PlanningResponseInvalidEvent: {
             /** Cycle Count */
@@ -975,6 +975,11 @@ export interface components {
              * @description 每次规划允许的模型决策轮数，包含资源读取及最终提交。
              */
             max_cycles: number;
+            /**
+             * 规划每轮工具调用上限
+             * @description 每个规划决策轮允许的调用总数，1 表示串行，每次重复读取也计一次。
+             */
+            max_tool_calls_per_round: number;
             /**
              * 规划模型传输尝试次数
              * @description 单轮模型传输的最多尝试次数，包含首次。

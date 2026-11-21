@@ -234,13 +234,14 @@ context_safety_margin_tokens = 1024
 | `data_dir` | `./data`，运行数据根目录 |
 | `capability_discovery_timeout_seconds` | `120` 秒，启动、手动刷新、规划及运行准备每次完整目录发现的独立时限 |
 | `planning.model_call_max_attempts` | `3`，每轮规划模型传输的最多尝试次数，包含首次 |
-| `planning.model_response_max_attempts` | `3`，规划连续无效响应及工具错误的纠错额度，成功读取后清零 |
+| `planning.model_response_max_attempts` | `3`，规划连续无效响应及工具错误的纠错额度，每个错误轮计一次，整轮读取成功清零 |
+| `planning.max_tool_calls_per_round` | `4`，单个规划决策轮允许的调用总数，必须是正整数，设为 `1` 时串行 |
 | `planning.tool_call_timeout_seconds` | `120` 秒，每次规划资源工具或最终提交工具交互的超时 |
 | `planning.max_cycles` | `20`，每次规划的决策轮次上限，包含资源读取与最终提交 |
 | `execution.model_call_max_attempts` | `3`，每轮模型传输的最多尝试次数，包含首次 |
+| `execution.model_response_max_attempts` | `3`，无效响应、工具参数或业务错误及工具超时共用的连续纠错额度。每个错误轮计一次，整轮成功清零 |
 | `execution.max_tool_calls_per_round` | `1`，单个执行决策轮允许的调用总数。填写大于 1 的整数可启用多工具调用 |
 | `execution.repeatable_tools` | `[]`，允许同一轮重复调用的 MCP 工具完整名称，使用工具目录中包含服务前缀的名称 |
-| `execution.model_response_max_attempts` | `3`，无效响应、工具参数或业务错误及工具超时共用的连续纠错额度。每个错误轮计一次，整轮成功清零 |
 | `execution.tool_call_timeout_seconds` | `120` 秒，每次执行工具交互的超时，不包含目录发现、运行记录创建或图片保存 |
 | `execution.image_history_rounds` | `3`，执行上下文保留原图的最近有图片决策轮数，同轮多图全部保留 |
 | `execution.goal_max_failures` | `10`，同一运行中每个 Goal 独立累计的失败次数上限 |
@@ -252,7 +253,9 @@ context_safety_margin_tokens = 1024
 
 规划及各类执行任务的轮次上限范围为 1～100，模型传输尝试及连续纠错次数范围为 1～10，Goal 累计失败上限和图片保留轮数必须为正整数，工具与发现超时必须大于零。
 
-开启多工具调用后，不同的可用工具可以同轮并发，各调用一次。用户负责选择能够同时使用的外部工具。`load_skill`、`list_resources`、`read_resource`、`read_image_artifact` 和名单中已启用的 MCP 工具可以同轮重复，每次调用都占用一个名额。`finish_task` 必须单独调用。组合不合法时整轮拒绝；合法组合中的某个工具报错或超时，其他调用的回执仍会保留。规划仍每轮调用一个工具。
+规划和执行分别设置每轮调用上限。规划可以同轮多次使用 `load_skill`、`list_resources`、`read_resource`。例如，已知两份文档地址时可同时读取，需要先从目录选择文档时则分轮读取。资料充足后单独调用 `finish_plan`。进度弹窗在每次调用的开始和完成记录中显示同一轮次和调用标识，结果按实际返回顺序显示。
+
+执行可并发使用不同的可用工具，用户负责选择适合同时使用的外部工具。除上述三个资料工具外，`read_image_artifact` 和名单中已启用的 MCP 工具也可以同轮重复。`finish_task` 必须单独调用。两个阶段均按次占用名额，组合不合法时整轮退回。合法组合中的每次调用独立计时，模型按请求顺序收到本轮的成功和错误回执。
 
 规划控制参数仅由应用计数，不加入模型上下文。传输重试不重复计轮，工具超时不自动重放；最后一轮合法 `finish_plan` 可完成规划。完整用例、参考计划、本轮输入及成功加载的 Skill 保留在必要上下文中，容量不足时明确失败并保留已有计划。实际配置须包含独立的 `[planning]` 段和根级发现超时字段。
 

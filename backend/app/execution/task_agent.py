@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from operator import add
@@ -13,7 +12,6 @@ from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
-    RemoveMessage,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -42,12 +40,13 @@ from app.domain.execution import (
     TaskRunStatus,
 )
 from app.domain.resources import LLMProfileSettings, CapabilityCatalog, CapabilityColumnSnapshot, ResourceDefinitionSnapshot, top_level_skills
-from app.domain.ids import ArtifactId, TaskRunId, TestRunId, is_tool_call_id
+from app.domain.ids import ArtifactId, TaskRunId, TestRunId
 from app.domain.planning import TestTask, TestTaskType
 from app.llm import ModelContextWindow, ModelImageWindow
 from app.artifacts import ArtifactStore
 from app import llm
 from app.llm import ChatModelClient, should_retry_model_call
+from app.llm.tool_calls import pair_tool_receipts, repair_tool_call_messages, repeatable_tool_names, tool_call_request_error
 from app.resources.prompts import PromptCatalog, PromptDefinition
 from app.resources.static_resources import RESOURCE_READ_TOOL_NAMES
 
@@ -243,16 +242,7 @@ class _TaskRuntime:
 
     @property
     def repeatable_tools(self) -> set[str]:
-        names = set()
-        for tool in self.tools:
-            metadata = tool.metadata or {}
-            if metadata.get("tool_source", "").startswith("mcp:"):
-                repeatable = tool.name in self.runtime_context.execution.repeatable_tools
-            else:
-                repeatable = metadata.get("repeatable") is True
-            if repeatable:
-                names.add(tool.name)
-        return names
+        return repeatable_tool_names(self.tools, self.runtime_context.execution.repeatable_tools)
 
     async def initialize(self, state: TaskAgentGraphState) -> dict[str, object]:
         return {"messages": [
@@ -301,51 +291,25 @@ class _TaskRuntime:
             raise TypeError("chat model must return AIMessage")
         return {"messages": [response], "model_response_attempt": state["model_response_attempt"] + 1}
 
-    def _tool_request_error(self, calls: list[ToolCall]) -> str | None:
-        limit = self.runtime_context.execution.max_tool_calls_per_round
-        if not 1 <= len(calls) <= limit:
-            return f"Return between 1 and {limit} tool calls per round."
-        counts = Counter(call["name"] for call in calls)
-        unavailable = counts.keys() - {tool.name for tool in self.tools}
-        if unavailable:
-            return f"Tool is not available: {', '.join(sorted(unavailable))}"
-        if finish_task.name in counts:
-            if len(calls) != 1:
-                return "finish_task must be the only call in its round."
-            try:
-                FinishTaskRunToolInput.model_validate(calls[0]["args"])
-            except ValueError as exc:
-                return str(exc)
-        repeated = {name for name, count in counts.items() if count > 1} - self.repeatable_tools
-        if repeated:
-            return f"Tool may be called only once per round: {', '.join(sorted(repeated))}"
-        return None
-
     async def validate_message(self, state: TaskAgentGraphState, writer: StreamWriter) -> dict[str, object]:
         message = state["messages"][-1]
         assert isinstance(message, AIMessage)
-        call_ids = [call.get("id") for call in message.tool_calls]
-        can_pair = (
-            not message.invalid_tool_calls and all(is_tool_call_id(call_id) for call_id in call_ids)
-            and len(set(call_ids)) == len(call_ids) and all(call["name"] for call in message.tool_calls)
+        reason = tool_call_request_error(
+            message, tools=self.tools, repeatable_tools=self.repeatable_tools,
+            terminal_tool_name=finish_task.name, max_calls=self.runtime_context.execution.max_tool_calls_per_round,
         )
-        if can_pair:
-            reason = self._tool_request_error(message.tool_calls)
-        else:
-            reason = "Each tool call needs valid arguments, a name and a non-empty id unique within this round."
+        if reason is None and message.tool_calls[0]["name"] == finish_task.name:
+            try:
+                FinishTaskRunToolInput.model_validate(message.tool_calls[0]["args"])
+            except ValueError as exc:
+                reason = str(exc)
         if reason is None:
             return {"route": "tools"}
         assert message.id is not None
         task = self.runtime_context.task_context
         writer(MessageValidationFailedEvent(test_run_id=task.test_run_id, task_run_id=task.task_run_id,
                                             message_id=message.id, attempt=state["model_response_attempt"], reason=reason))
-        # The original AI message is already audited. Only pairable calls can stay in provider history.
-        repairs: list[BaseMessage] = []
-        if can_pair:
-            repairs.extend(ToolMessage(content=reason, tool_call_id=call["id"], name=call["name"], status="error")
-                           for call in message.tool_calls)
-        else:
-            repairs.append(RemoveMessage(id=message.id))
+        repairs = repair_tool_call_messages(message, reason)
         if self.run_cancellation_event.is_set():
             return {"messages": repairs,
                     **self._completion(TaskRunStatus.CANCELLED, ReasonCode.USER_CANCELLED, "Cancelled by user", state["cycle_count"])}
@@ -464,19 +428,15 @@ class _TaskRuntime:
     async def _prepare_tool_receipts(
         self, tool_calls: list[ToolCall], tool_results: list[ToolMessage], *, cycle_count: int, writer: StreamWriter,
     ) -> list[ToolMessage]:
-        results_by_id = {result.tool_call_id: result for result in tool_results}
         receipts: list[ToolMessage] = []
-        for call in tool_calls:
-            call_id = cast(str, call["id"])
-            if call_id in self.tool_call_errors:
-                continue
-            result = results_by_id[call_id]
+        returned_calls = (call for call in tool_calls if call["id"] not in self.tool_call_errors)
+        for call, result in pair_tool_receipts(returned_calls, tool_results):
             existing_artifact_id = (call["args"]["artifact_id"]
                                     if call["name"] == read_image_artifact.name and result.status == "success" else None)
             try:
                 receipts.append(await self._prepare_tool_result(result, existing_artifact_id=existing_artifact_id))
             except ToolCallError as exc:
-                self.tool_call_errors[call_id] = exc
+                self.tool_call_errors[result.tool_call_id] = exc
                 continue
             if result.status == "success":
                 writer([self._tool_event("tool.succeeded", call, cycle_count)])

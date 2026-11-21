@@ -65,7 +65,7 @@ function savedPlan(version = 1, userInput: string | null = null, sourceCase = te
       test_case_content: sourceCase.content,
       user_input: userInput,
       planning_prompt_fingerprint: "planning-fingerprint-2",
-      planning_setting: { max_cycles: 20, model_response_max_attempts: 3, model_call_max_attempts: 3, tool_call_timeout_seconds: 120 },
+      planning_setting: { max_cycles: 20, max_tool_calls_per_round: 4, model_response_max_attempts: 3, model_call_max_attempts: 3, tool_call_timeout_seconds: 120 },
       capability_catalog: { ...capabilities, columns: capabilities.columns.map(({ id }) => ({ id, selected: true })) },
       planning_model: {
         id: "default", mode: "scripted", model: "deterministic",
@@ -579,15 +579,29 @@ describe("planning page", () => {
     expect((await planningPosts()[0]!.clone().json()).selected_columns).toEqual(selectedColumns);
     const { planning_request_id } = await planningPosts()[0]!.clone().json();
     const event = { test_case_id: testCase.id, planning_request_id, occurred_at: "2026-01-01T00:00:00Z", type: "planning.cycle_started", cycle_count: 1, max_cycles: 7 };
+    const read = { test_case_id: testCase.id, planning_request_id, occurred_at: event.occurred_at, cycle_count: 1, tool_name: "read_resource" };
     act(() => {
       stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ ...event, planning_request_id: "99999999-9999-4999-8999-999999999999", cycle_count: 2 }) }));
       stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ ...event, test_case_id: "99999999-9999-4999-8999-999999999999", cycle_count: 3 }) }));
       stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify(event) }));
+      for (const update of [
+        { type: "planning.tool_started", tool_call_id: "read-slow" },
+        { type: "planning.tool_started", tool_call_id: "read-fast" },
+        { type: "planning.tool_completed", tool_call_id: "read-fast", status: "success", reason: null },
+        { type: "planning.tool_completed", tool_call_id: "read-slow", status: "error", reason: "读取超时" }
+      ]) {
+        stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ ...read, ...update }) }));
+      }
       stream.onerror?.(new Event("error"));
       stream.onopen?.(new Event("open"));
       stream.dispatchEvent(new Event("ready"));
     });
     expect(screen.getByRole("log")).toHaveTextContent("第 1/7 轮决策");
+    const log = within(screen.getByRole("log"));
+    expect(log.getAllByText(/read-fast/)).toHaveLength(2);
+    expect(log.getAllByText(/read-fast/)[1]).toHaveTextContent("完成");
+    expect(log.getAllByText(/read-slow/)).toHaveLength(2);
+    expect(log.getAllByText(/read-slow/)[1]).toHaveTextContent("读取超时");
     expect(screen.getByRole("log")).not.toHaveTextContent("第 2/7 轮决策");
     expect(screen.getByRole("log")).not.toHaveTextContent("第 3/7 轮决策");
     expect(screen.getByText(/日志连接已恢复/)).toBeInTheDocument();

@@ -85,6 +85,10 @@ def tool_turn(index: int, name: str = "fixture_inspect", arguments: dict[str, An
     }])
 
 
+def tool_round(*decisions: AIMessage) -> AIMessage:
+    return AIMessage(content="Independent tool calls", tool_calls=[call for decision in decisions for call in decision.tool_calls])
+
+
 def finish_turn(index: int, status: str = "passed") -> AIMessage:
     return AIMessage(content="Observed result against the success criteria", tool_calls=[{
         "name": "finish_task", "args": {"status": status, "summary": "Observed result against the success criteria"},

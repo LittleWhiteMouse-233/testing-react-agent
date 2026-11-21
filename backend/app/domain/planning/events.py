@@ -33,7 +33,7 @@ class PlanningCycleEvent(PlanningEventBase):
 
 
 class PlanningResponseInvalidEvent(PlanningEventBase):
-    """模型未给出一个可用工具调用，应用反馈后继续决策。"""
+    """本轮工具调用组合无效，应用反馈后继续决策。"""
 
     type: Literal["planning.response_invalid"] = "planning.response_invalid"
     cycle_count: int = Field(ge=1)

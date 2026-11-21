@@ -9,8 +9,12 @@ function planningEventText(event: PlanningEvent): string {
     case "planning.input_ready": return "输入准备完成";
     case "planning.cycle_started": return `第 ${event.cycle_count}/${event.max_cycles} 轮决策，等待模型返回`;
     case "planning.response_invalid": return `第 ${event.cycle_count} 轮响应无效：${event.reason}`;
-    case "planning.tool_started": return `第 ${event.cycle_count} 轮调用 ${event.tool_name}`;
-    case "planning.tool_completed": return `${event.tool_name} ${event.status === "success" ? "完成" : "失败"}${event.reason ? "：" + event.reason : ""}`;
+    case "planning.tool_started":
+    case "planning.tool_completed": {
+      const call = `第 ${event.cycle_count} 轮 ${event.tool_name}（${event.tool_call_id}）`;
+      if (event.type === "planning.tool_started") return `${call} 开始`;
+      return `${call} ${event.status === "success" ? "完成" : "失败"}${event.reason ? " · " + event.reason : ""}`;
+    }
     case "planning.validated": return "计划校验通过";
     case "planning.saving": return "正在保存计划";
     case "planning.succeeded": return "计划保存成功";
