@@ -78,7 +78,7 @@ function RunExecution({ runId }: { runId: string }) {
         <section className="frozen-resources"><div className="section-heading"><div><small>本次运行冻结的资源</small><h2>工具与模型</h2></div></div><div className="resource-scroll"><RunResources report={report.data} monitor={monitor} /></div></section>
       </section>
       <section className="execution-events"><div className="section-heading"><div><small>持久化运行事实</small><h2>事件流</h2></div><span className={"connection " + report.connection}>{report.contractError ? "已停止" : ({ connecting: "连接中", connected: "实时连接", reconnecting: "正在重连", awaiting_result: "等待最终结果", finished: "已结束" }[report.connection])}</span></div>
-        <EventTimeline events={report.events} controls /><footer className="event-footer">{report.events.length} 条事件 · 按保存顺序显示</footer>
+        <EventTimeline events={report.events} controls />
       </section>
     </div></div>
   </>;

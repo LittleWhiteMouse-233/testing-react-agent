@@ -147,8 +147,8 @@ dd { margin-left: 0; font-size: 12px; white-space: pre-wrap; }
 .connection.connected { color: #327348; background: #f4faf6; }
 .connection.reconnecting { color: #b25600; background: #fff4e5; }
 .event-timeline { min-width: 0; }
-.event-controls { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 10px; color: var(--muted); flex-wrap: wrap; }
-.event-controls .ant-select { min-width: 145px; }
+.event-controls { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 10px; color: var(--muted); }
+.event-controls .ant-select { flex: 1; min-width: 0; }
 .event-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; border-top: 1px solid #e8e8ed; overflow-anchor: none; overscroll-behavior-y: contain; }
 .event-row { display: grid; grid-template-columns: 56px 65px minmax(0, 1fr); gap: 8px; padding: 12px 0; border-bottom: 1px solid #eee; font-size: 11px; }
 .event-row > time { font-size: 10px; color: #999; }

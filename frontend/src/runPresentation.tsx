@@ -1,4 +1,4 @@
-import { Button, Empty, Image, Select, Tooltip } from "antd";
+import { Button, Empty, Image, Tooltip, TreeSelect } from "antd";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { StoredRunEvent, TaskRun, TestRunListResponse, TestRunReport, TestTaskDefinition } from "./api/contracts";
@@ -65,12 +65,38 @@ export function taskCycleCount(taskRun: TaskRun, events: StoredRunEvent[]) {
     event.type === "cycle.started" && event.task_run_id === taskRun.id ? [event.cycle_count] : []));
 }
 
-const eventLabels: Record<StoredRunEvent["event"]["type"], string> = {
-  "message.appended": "消息", "message.validation_failed": "消息校验失败", "run.started": "运行开始",
-  "run.finished": "运行结束", "run.cancelled": "运行取消", "task.started": "任务开始", "task.finished": "任务结束",
-  "cycle.started": "决策轮开始", "tool.started": "模型发起工具调用", "tool.succeeded": "工具成功",
-  "context.updated": "上下文更新", "node.execution": "节点执行", "execution.error": "执行错误", "tasks.skipped": "任务跳过"
+type RunEventType = StoredRunEvent["event"]["type"];
+const eventCategoryLabels = {
+  messages: "上下文公开投影", tools: "工具调用", progress: "运行进度", errors: "校验与错误", diagnostics: "执行诊断"
 };
+const eventPresentation = {
+  "message.appended": { category: "messages", label: "消息" },
+  "tool.started": { category: "tools", label: "模型发起工具调用" },
+  "tool.succeeded": { category: "tools", label: "工具成功" },
+  "run.started": { category: "progress", label: "运行开始" },
+  "run.finished": { category: "progress", label: "运行结束" },
+  "run.cancelled": { category: "progress", label: "运行取消" },
+  "task.started": { category: "progress", label: "任务开始" },
+  "task.finished": { category: "progress", label: "任务结束" },
+  "tasks.skipped": { category: "progress", label: "任务跳过" },
+  "cycle.started": { category: "progress", label: "决策轮开始" },
+  "message.validation_failed": { category: "errors", label: "消息校验失败" },
+  "execution.error": { category: "errors", label: "执行错误" },
+  "context.updated": { category: "diagnostics", label: "上下文更新" },
+  "node.execution": { category: "diagnostics", label: "节点执行" }
+} satisfies Record<RunEventType, { category: keyof typeof eventCategoryLabels; label: string }>;
+
+const eventFilterTree = [{
+  value: "all", title: "全部事件", "aria-label": "全部事件",
+  children: Object.entries(eventCategoryLabels).map(([category, title]) => {
+    const children = Object.entries(eventPresentation)
+      .filter(([, presentation]) => presentation.category === category)
+      .map(([value, { label }]) => ({ value, title: label }));
+    return children.length === 1
+      ? { value: children[0]!.value, title }
+      : { value: category, title, "aria-label": title, children };
+  })
+}];
 
 export function TaskCard({ task, status, progress, children, jumpTargetTitle, active = false }: {
   task: TestTaskDefinition; status?: ReactNode; progress?: ReactNode; children?: ReactNode;
@@ -142,12 +168,12 @@ export function RunEventContent({ stored, collapseImages = false }: { stored: St
     case "execution.error": return <div className="error-text"><MessageText text={`${event.reason_code} · ${event.message}`} /></div>;
     case "message.validation_failed": return <div className="error-text"><MessageText text={`${event.message_id} · 尝试 ${event.attempt} · ${event.reason}`} /></div>;
     case "tasks.skipped": return <>跳过 {event.task_run_ids.length} 个任务</>;
-    default: return <>{eventLabels[event.type]}</>;
+    default: return <>{eventPresentation[event.type].label}</>;
   }
 }
 
 export function EventTimeline({ events, controls = false }: { events: StoredRunEvent[]; controls?: boolean }) {
-  const [filter, setFilter] = useState<string>("");
+  const [selectedEventTypes, setSelectedEventTypes] = useState<RunEventType[]>(["message.appended"]);
   const followLatest = useRef(true);
   const lastScrollTop = useRef(0);
   const previousScrollExtent = useRef(0);
@@ -155,7 +181,8 @@ export function EventTimeline({ events, controls = false }: { events: StoredRunE
   const userScrolling = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const visible = filter ? events.filter((stored) => stored.event.type === filter) : events;
+  const visibleEvents = controls ? events.filter(({ event }) => selectedEventTypes.includes(event.type)) : events;
+  const emptyDescription = !controls ? "暂无事件" : selectedEventTypes.length ? "暂无匹配事件" : "请选择事件类型";
   const updateScrollPosition = useCallback(() => {
     const element = scroller.current;
     if (!element) return;
@@ -174,7 +201,7 @@ export function EventTimeline({ events, controls = false }: { events: StoredRunE
   }, []);
   useLayoutEffect(() => {
     if (controls) updateScrollPosition();
-  }, [events, controls, filter, updateScrollPosition]);
+  }, [events, controls, selectedEventTypes, updateScrollPosition]);
   useEffect(() => {
     if (!controls || !scroller.current || !content.current) return;
     const observer = new ResizeObserver(updateScrollPosition);
@@ -183,9 +210,12 @@ export function EventTimeline({ events, controls = false }: { events: StoredRunE
     return () => observer.disconnect();
   }, [controls, updateScrollPosition]);
   return <section className={"event-timeline" + (controls ? " live-timeline" : "")}>
-    {controls && <div className="event-controls"><Select aria-label="筛选事件类型" value={filter} onChange={(value) => { userScrolling.current = false; setFilter(value); }}
-      options={[{ value: "", label: "全部事件" }, ...Object.entries(eventLabels).map(([value, label]) => ({ value, label }))]} />
-      <Button size="small" onClick={() => { followLatest.current = true; updateScrollPosition(); }}>回到最新</Button>
+    {controls && <div className="event-controls">
+      <TreeSelect<RunEventType[]> aria-label="筛选事件类型" placeholder="请选择事件类型"
+        treeData={eventFilterTree} treeCheckable treeDefaultExpandedKeys={["all"]} showSearch={false}
+        showCheckedStrategy={TreeSelect.SHOW_CHILD} maxTagCount={1} value={selectedEventTypes}
+        onChange={(types) => { userScrolling.current = false; setSelectedEventTypes(types); }} />
+      <Button size="small" onClick={() => { userScrolling.current = false; followLatest.current = true; updateScrollPosition(); }}>回到最新</Button>
     </div>}
     <div ref={scroller} className={controls ? "event-scroll" : "event-rows"} tabIndex={controls ? 0 : undefined} aria-label={controls ? "事件列表" : undefined}
       onPointerDown={(event) => { if (controls) userScrolling.current = !(event.target instanceof Element && event.target.closest("button, summary, a, input, textarea, select")); }}
@@ -215,15 +245,16 @@ export function EventTimeline({ events, controls = false }: { events: StoredRunE
       lastScrollTop.current = element.scrollTop;
     }}>
       <div ref={content}>
-      {visible.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无事件" /> : visible.map((stored) =>
+      {visibleEvents.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyDescription} /> : visibleEvents.map((stored) =>
         <div className="event-row" key={stored.sequence}>
           <time className="mono">{formatTime(stored.occurred_at, true)}</time>
-          <div className="event-kind"><span>#{stored.sequence}</span><strong>{eventLabels[stored.event.type]}</strong>
+          <div className="event-kind"><span>#{stored.sequence}</span><strong>{eventPresentation[stored.event.type].label}</strong>
             {stored.event.task_run_id && <span className="mono" title={stored.event.task_run_id}>{stored.event.task_run_id.slice(0, 8)}</span>}
           </div><div className="event-body">{stored.event.type !== "message.appended" && <span className="event-role role-application">application</span>}<RunEventContent stored={stored} collapseImages={controls} /></div>
         </div>)}
       </div>
     </div>
+    {controls && <footer className="event-footer">显示 {visibleEvents.length} 条，共 {events.length} 条 · 按保存顺序显示</footer>}
   </section>;
 }
 

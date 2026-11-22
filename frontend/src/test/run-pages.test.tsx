@@ -1,6 +1,6 @@
 import { transferableAbortController } from "node:util";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { message } from "antd";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -77,6 +77,10 @@ function reportResponse(url: URL, snapshot: TestRunReport): Response {
   const after = Number(url.searchParams.get("events_after") ?? 0);
   return Response.json({ ...snapshot, events: snapshot.events.filter((stored) => stored.sequence > after) });
 }
+function humanMessageEvent(sequence: number) {
+  return runEvent(sequence, { type: "message.appended", test_run_id: runId, task_run_id: taskRunId,
+    message: { role: "human", message_id: `human-${sequence}`, content: [{ type: "text", text: `消息 ${sequence}` }] } });
+}
 afterEach(async () => {
   cleanup(); queryClient.clear();
   await act(async () => { message.destroy(); await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -139,6 +143,7 @@ it("updates context, active resources and tool counts from the task event stream
 function Location() { const location = useLocation(); return <output data-testid="location">{location.pathname}{location.search}</output>; }
 
 it("shows task-specific tool counts and node durations in the finished report", async () => {
+  report.events.push(runEvent(2, { type: "run.finished", test_run_id: runId, task_run_id: null }));
   report.task_statistics = { [taskRunId]: {
     tools: { fixture_inspect: { calls: 3, successes: 2 } },
     nodes: { model: { elapsed_seconds: 9.125, task_percent: 25.347 } }
@@ -146,6 +151,8 @@ it("shows task-specific tool counts and node durations in the finished report", 
   renderPage(`/runs/${runId}/report`);
   expect(await screen.findByText("fixture_inspect · 发起 3 次 · 成功 2 次")).toBeInTheDocument();
   expect(screen.getByText("model · 9.125 秒 · 25.3%")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("运行生命周期与错误"));
+  expect(screen.getByText("#2")).toBeVisible();
 });
 
 it("shows frozen Skill resource addresses and templates in run resources", () => {
@@ -341,6 +348,8 @@ it.each(["act", "judge"] as const)("restores history and merges live cycles with
   act(() => source.onmessage?.(new MessageEvent("message", { data: JSON.stringify(runEvent(3, { type: "run.cancelled", test_run_id: runId, task_run_id: null })) })));
   await screen.findByText("查看执行记录");
   expect(source.close).toHaveBeenCalled();
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "筛选事件类型" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "运行进度" }));
   expect(screen.getByText("第 3 轮")).toBeInTheDocument();
   expect(screen.getByText("截图前观察")).toBeInTheDocument();
 });
@@ -388,7 +397,7 @@ it.each([false, true])("previews long text with its original character count whe
   expect(preview).toHaveClass("message-preview");
   fireEvent.click(screen.getByRole("button", { name: "展开" }));
   expect(preview).not.toHaveClass("message-preview");
-  page.rerender(<EventTimeline events={[stored, runEvent(2, { type: "cycle.started", test_run_id: runId, task_run_id: taskRunId, cycle_count: 2 })]} controls={controls} />);
+  page.rerender(<EventTimeline events={[stored, humanMessageEvent(2)]} controls={controls} />);
   expect(screen.getByRole("button", { name: "收起" })).toHaveAttribute("aria-expanded", "true");
   textHeights.set(text, 40);
   act(() => resizeCallbacks.forEach((callback) => callback()));
@@ -414,6 +423,77 @@ it("keeps tool call text and identifiers together in the event body", () => {
   const row = page.container.querySelector(".event-row")!;
   expect(row.children).toHaveLength(3);
   expect(row.children[2]).toHaveTextContent("finish_task finish-blocked");
+});
+
+it("filters live messages and tool calls by group or type across a reconnect", async () => {
+  report = runReport(null);
+  const task = { test_run_id: runId, task_run_id: taskRunId };
+  const call = { ...task, tool_name: "fixture_inspect", call_id: "call-1", cycle_count: 1 };
+  const receipt = runEvent(5, report.events[0]!.event);
+  report.events = [
+    runEvent(1, { ...task, type: "cycle.started", cycle_count: 1 }),
+    runEvent(2, { ...task, type: "message.appended", message: { role: "ai", message_id: "request", content: [],
+      tool_calls: [{ id: call.call_id, name: call.tool_name, arguments: {} }], invalid_tool_calls: [] } }),
+    runEvent(3, { ...call, type: "tool.started" }),
+  ];
+  renderPage(`/runs/${runId}`);
+  const timeline = await screen.findByLabelText("事件列表");
+  const sequences = () => Array.from(timeline.querySelectorAll(".event-kind > span:first-child"), span => span.textContent);
+  await waitFor(() => expect(sources).toHaveLength(1));
+  report.events.push(runEvent(4, { ...call, type: "tool.succeeded" }), receipt);
+  act(() => sources[0]!.onmessage?.(new MessageEvent("message", { data: JSON.stringify(receipt) })));
+  expect(sequences()).toEqual(["#2", "#5"]);
+  expect(within(timeline).getByText("截图前观察")).toBeInTheDocument();
+  expect(timeline.querySelector(".tool-call summary")).toHaveTextContent("fixture_inspect call-1");
+
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "筛选事件类型" }));
+  const toolGroup = await screen.findByRole("treeitem", { name: "工具调用" });
+  fireEvent.click(toolGroup.querySelector(".ant-select-tree-switcher")!);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "工具成功" }));
+  expect(screen.getByRole("checkbox", { name: "工具调用" })).toBePartiallyChecked();
+  act(() => sources[0]!.onerror?.(new Event("error")));
+  act(() => sources[0]!.onopen?.(new Event("open")));
+  await waitFor(() => expect(sequences()).toEqual(["#2", "#4", "#5"]));
+  expect(screen.getByText(/发起 1 次 · 成功 1 次/)).toBeInTheDocument();
+
+  const publicMessages = screen.getByRole("checkbox", { name: "上下文公开投影" });
+  fireEvent.click(publicMessages);
+  expect(sequences()).toEqual(["#4"]);
+  fireEvent.click(screen.getByRole("checkbox", { name: "工具调用" }));
+  expect(sequences()).toEqual(["#3", "#4"]);
+  fireEvent.click(publicMessages);
+  expect(sequences()).toEqual(["#2", "#3", "#4", "#5"]);
+  expect(screen.getByText(/显示 4 条，共 5 条/)).toBeInTheDocument();
+});
+
+it("selects all event types and distinguishes an empty selection from no matches", async () => {
+  const task = { test_run_id: runId, task_run_id: taskRunId };
+  const events = [
+    runEvent(1, { type: "run.started", test_run_id: runId, task_run_id: null }),
+    runEvent(2, { ...task, type: "node.execution", node_name: "model",
+      started_at: "2026-09-14T02:23:11Z", finished_at: "2026-09-14T02:23:12Z" }),
+    runEvent(3, { ...task, type: "message.validation_failed", message_id: "invalid", attempt: 1, reason: "缺少调用标识" })
+  ];
+  const page = render(<EventTimeline events={events} controls />);
+  const timeline = within(screen.getByLabelText("事件列表"));
+  expect(timeline.getByText("暂无匹配事件")).toBeInTheDocument();
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "筛选事件类型" }));
+  const allEvents = await screen.findByRole("checkbox", { name: "全部事件" });
+  fireEvent.click(allEvents);
+  expect(screen.getByText(/显示 3 条，共 3 条/)).toBeInTheDocument();
+  fireEvent.click(allEvents);
+  expect(timeline.getByText("请选择事件类型")).toBeInTheDocument();
+  expect(screen.getByText(/显示 0 条，共 3 条/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "运行进度" }));
+  expect(timeline.getByText("#1")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "校验与错误" }));
+  expect(timeline.getByText("#3")).toBeInTheDocument();
+  expect(timeline.queryByText("#2")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "执行诊断" }));
+  expect(timeline.getByText("#2")).toBeInTheDocument();
+  page.unmount();
+  render(<EventTimeline events={events} controls />);
+  expect(screen.getByText("暂无匹配事件")).toBeInTheDocument();
 });
 
 it("shows every call from a rejected round in request order, including missing and repeated IDs", () => {
@@ -443,12 +523,12 @@ it("collapses each message block independently and retains expansion when events
   expect(imageBlocks[0]!.open).toBe(false);
   fireEvent.click(imageBlocks[0]!.querySelector("summary")!);
   expect(imageBlocks[0]!.open).toBe(true);
-  page.rerender(<EventTimeline events={[stored, runEvent(2, { type: "cycle.started", test_run_id: runId, task_run_id: taskRunId, cycle_count: 2 })]} controls />);
+  page.rerender(<EventTimeline events={[stored, humanMessageEvent(2)]} controls />);
   expect(page.container.querySelector<HTMLDetailsElement>("details.message-block")!.open).toBe(true);
 });
 
-it("resumes following when the user reaches bottom before the queued scroll callback", () => {
-  const events = [runEvent(1, { type: "cycle.started", test_run_id: runId, task_run_id: taskRunId, cycle_count: 1 })];
+it("resumes following when the user reaches bottom before the queued scroll callback", async () => {
+  const events = [humanMessageEvent(1)];
   const page = render(<EventTimeline events={events} controls />);
   const scroller = page.container.querySelector<HTMLDivElement>(".event-scroll")!;
   let scrollTop = 0;
@@ -458,13 +538,16 @@ it("resumes following when the user reaches bottom before the queued scroll call
     scrollTop: { get: () => scrollTop, set: (value: number) => { scrollTop = Math.max(0, Math.min(value, scrollHeight - 200)); } }
   });
   const append = () => {
-    events.push(runEvent(events.length + 1, { type: "cycle.started", test_run_id: runId, task_run_id: taskRunId, cycle_count: events.length + 1 }));
+    events.push(humanMessageEvent(events.length + 1));
     page.rerender(<EventTimeline events={[...events]} controls />);
   };
   append();
   expect(scrollTop).toBe(800);
   fireEvent.wheel(scroller, { deltaY: -200 }); scrollTop = 600; fireEvent.scroll(scroller);
   scrollHeight = 1100; append();
+  expect(scrollTop).toBe(600);
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "筛选事件类型" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "工具调用" }));
   expect(scrollTop).toBe(600);
   fireEvent.keyDown(scroller, { key: "End" }); scrollTop = 900;
   scrollHeight = 1200; append();
@@ -475,6 +558,8 @@ it("resumes following when the user reaches bottom before the queued scroll call
   fireEvent.pointerDown(scroller); scrollTop = 900;
   scrollHeight = 1400; append();
   expect(scrollTop).toBe(900);
+  fireEvent.click(screen.getByRole("button", { name: "回到最新" }));
+  expect(scrollTop).toBe(1200);
 });
 
 it.each(["pointer", "keyboard"])("keeps following when a %s-collapsed message clamps the scroll position", (activation) => {
@@ -499,7 +584,7 @@ it.each(["pointer", "keyboard"])("keeps following when a %s-collapsed message cl
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   scrollHeight = 1000; scrollTop = 800; fireEvent.scroll(scroller);
   scrollHeight = 1200;
-  page.rerender(<EventTimeline events={[event, runEvent(2, { type: "cycle.started", test_run_id: runId, task_run_id: taskRunId, cycle_count: 2 })]} controls />);
+  page.rerender(<EventTimeline events={[event, humanMessageEvent(2)]} controls />);
   expect(scrollTop).toBe(1000);
 });
 
