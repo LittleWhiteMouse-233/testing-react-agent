@@ -264,7 +264,7 @@ def test_invalid_model_configuration_is_rejected_without_exposing_secrets(
     profile = configuration["llm"]["profiles"][0]
     profile["api_key"] = "never-display-this-secret"
     if invalid_profile == "missing_parameter":
-        profile.pop("temperature")
+        profile.pop("timeout_seconds")
     elif invalid_profile == "unknown_parameter":
         profile["activities"] = ["act"]
     elif invalid_profile == "capacity":
@@ -283,6 +283,23 @@ def test_invalid_model_configuration_is_rejected_without_exposing_secrets(
 def test_unknown_host_parameter_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="Extra inputs"):
         config.get_settings(write_app_config(tmp_path, app_config_values(tmp_path, typo=1)))
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"protocol": "chat"}, {"protocol": "responses", "temperature": 0}, {"protocol": "messages", "request_parameters": "["},
+    {"protocol": "responses", "request_parameters": "[]"},
+    {"protocol": "responses", "request_parameters": '{"input":"secret-value"}'},
+    {"protocol": "messages", "request_parameters": '{"extra_headers":{"x-api-key":"secret-value"}}'},
+    {"protocol": "messages", "request_parameters": '{"mcp_servers":[{"authorization_token":"secret-value"}]}'},
+    {"protocol": "responses", "request_parameters": '{"vendor":[{"cost":1e999}]}'},
+])
+def test_real_profiles_require_a_protocol_and_a_valid_request_body(tmp_path: Path, overrides: dict) -> None:
+    configuration = app_config_values(tmp_path)
+    configuration["llm"]["profiles"][0].update(mode="real", base_url="https://model.invalid",
+                                                api_key="secret-value", **overrides)
+    with pytest.raises(ValueError) as failure:
+        config.get_settings(write_app_config(tmp_path, configuration))
+    assert "secret-value" not in str(failure.value)
 
 
 def test_invalid_toml_stops_loading_without_echoing_its_contents(tmp_path: Path) -> None:

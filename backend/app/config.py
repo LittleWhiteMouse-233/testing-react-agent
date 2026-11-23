@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -122,7 +123,7 @@ def get_settings(config_path: Path | None = None) -> Settings:
         settings_values = tomllib.load(config_file)
     if "config_path" in settings_values:
         raise ValueError("config_path selects the source file and cannot be configured inside TOML")
-    return Settings.model_validate({**settings_values, "config_path": selected_path})
+    return Settings.model_validate({**settings_values, "config_path": selected_path}, context="toml")
 
 
 class SettingsBusy(RuntimeError):
@@ -184,6 +185,10 @@ class SettingsService:
             )
             file_values = candidate.model_dump(mode="json", exclude_none=True)
             for profile, profile_values in zip(candidate.llm.profiles, file_values["llm"]["profiles"], strict=True):
+                if profile.request_parameters:
+                    profile_values["request_parameters"] = json.dumps(profile.request_parameters, ensure_ascii=False)
+                else:
+                    profile_values.pop("request_parameters")
                 if profile.api_key is not None:
                     profile_values["api_key"] = profile.api_key
             contents = tomli_w.dumps(file_values)

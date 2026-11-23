@@ -24,6 +24,7 @@ from app import llm
 from app.llm import create_model_client
 from config_support import app_config_values, write_app_config
 from mcp_support import build_client, create_plan, finish_turn, start_run, wait_for_run
+from model_http_support import responses_tool_reply
 
 
 def test_application_identity_is_builtin_and_not_editable_settings(tmp_path: Path) -> None:
@@ -118,7 +119,7 @@ def test_runtime_snapshot_is_nested_and_serialized_without_credentials(tmp_path:
         detail = wait_for_run(client, start_run(client, plan))
         assert detail["environment"]["execution"]["goal_max_failures"] == 10
         assert "max_cycles_by_task_type" not in detail["environment"]
-        assert detail["environment"]["execution_protocol_version"] == "13"
+        assert detail["environment"]["execution_protocol_version"] == "14"
 
 
 @pytest.mark.parametrize("operation", ["pre_planning", "pre_running"])
@@ -151,22 +152,14 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
 
             async def respond(request: httpx.Request) -> httpx.Response:
                 request_body = json.loads(request.content)
-                task_context = json.loads(request_body["messages"][1]["content"])
+                task_context = json.loads(request_body["input"][1]["content"])
                 requests.append((request.headers["authorization"], request_body["model"], task_context["max_cycles"],
                                  request_body["parallel_tool_calls"]))
                 if len(requests) == 1:
                     entered.set()
                     await release.wait()
-                return httpx.Response(200, json={
-                    "id": f"reply-{len(requests)}", "object": "chat.completion", "created": 0,
-                    "model": request_body["model"], "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                        "role": "assistant", "content": "Observed expected result", "tool_calls": [{
-                            "id": f"finish-{len(requests)}", "type": "function", "function": {
-                                "name": "finish_task", "arguments": json.dumps({"status": "passed", "summary": "Actual observation meets the confirmed criteria"}),
-                            },
-                        }],
-                    }}],
-                })
+                return responses_tool_reply(request_body["model"], "finish_task", f"finish-{len(requests)}",
+                                            json.dumps({"status": "passed", "summary": "Actual observation meets the confirmed criteria"}))
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as model_http:
                 monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=model_http))
@@ -178,7 +171,7 @@ def test_active_run_keeps_old_model_credentials_and_budget_after_model_removal(
                         draft = current["settings"]
                         profile = draft["llm"]["profiles"][0]
                         profile.pop("api_key_configured")
-                        profile.update(id=model_id, mode="real", model=model_id, api_key=token, base_url="https://model.invalid/v1")
+                        profile.update(id=model_id, mode="real", protocol="responses", model=model_id, api_key=token, base_url="https://model.invalid/v1")
                         draft["llm"].update(planning_model_id=model_id, execution_model_id=model_id)
                         draft["execution"]["goal_max_failures"] = failures
                         draft["execution"]["max_cycles_by_task_type"] = cycle_limits

@@ -38,6 +38,8 @@ const schema = {
     llm: { type: "object", title: "模型设置", "x-requires-restart": false, required: ["profiles", "planning_model_id", "execution_model_id"], properties: {
       profiles: { type: "array", minItems: 1, title: "模型配置列表", items: { type: "object", required: ["id"], properties: {
         id: { type: "string", minLength: 1, title: "模型配置 ID" },
+        protocol: { type: "string", enum: ["responses", "messages"], title: "模型协议" },
+        request_parameters: { type: "object", title: "请求参数 JSON", "x-json-editor": true },
         api_key: { anyOf: [{ type: "string" }, { type: "null" }], format: "password", title: "模型令牌" }
       } } },
       planning_model_id: { type: "string", minLength: 1, title: "规划模型", "x-options-path": ["llm", "profiles"], "x-option-value": "id" },
@@ -51,7 +53,7 @@ function settingsResponse(version = "version-1", restartRequired = false) {
     data_dir: "./data", cors_origins: ["http://localhost:5173"], execution: { goal_max_failures: 10, max_tool_calls_per_round: 1, repeatable_tools: [] as string[] },
     capability_discovery_timeout_seconds: 120,
     planning: { max_cycles: 20, max_tool_calls_per_round: 4, model_response_max_attempts: 3, model_call_max_attempts: 3, tool_call_timeout_seconds: 120 }, llm: {
-      profiles: [{ id: "model-a", api_key_configured: true }], planning_model_id: "model-a", execution_model_id: "model-a"
+      profiles: [{ id: "model-a", protocol: "responses", api_key_configured: true }], planning_model_id: "model-a", execution_model_id: "model-a"
     }
   } };
 }
@@ -99,7 +101,7 @@ it("renders backend labels, hides existing credentials and clears replacements a
   fireEvent.change(token, { target: { value: "typed-replacement" } });
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0]?.body.llm.profiles[0]).toEqual({ id: "model-a", api_key: "typed-replacement" });
+  expect(requests[0]?.body.llm.profiles[0]).toEqual({ id: "model-a", protocol: "responses", request_parameters: {}, api_key: "typed-replacement" });
   expect(await screen.findByText("启动参数已经发生修改，请重启应用后生效")).toBeInTheDocument();
   await waitFor(() => expect(screen.getByLabelText("模型令牌")).toHaveValue(""));
 });
@@ -111,6 +113,24 @@ it("blocks invalid numeric input using the backend schema", async () => {
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   expect(await screen.findByText(/必须大于等于 1/)).toBeInTheDocument();
   expect(requests).toHaveLength(0);
+});
+
+it("edits protocol parameters as JSON and saves the parsed object", async () => {
+  mountPage();
+  const editor = await screen.findByRole("textbox", { name: "请求参数 JSON" });
+  for (const invalid of ["{", "[]", "null", '{"vendor":[1e999]}']) {
+    fireEvent.change(editor, { target: { value: invalid } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    expect(await screen.findByText(/有效的 JSON 对象/)).toBeInTheDocument();
+    expect(editor).toHaveValue(invalid);
+    expect(requests).toHaveLength(0);
+  }
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "模型协议" }));
+  fireEvent.click(await screen.findByText("messages", { selector: ".ant-select-item-option-content" }));
+  const parameters = { thinking: { type: "adaptive" }, custom: [false, null, 0] };
+  fireEvent.change(editor, { target: { value: JSON.stringify(parameters) } });
+  fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(requests[0]?.body.llm.profiles[0]).toMatchObject({ protocol: "messages", request_parameters: parameters }));
 });
 
 it("focuses the first invalid field and retains unrelated errors during edits", async () => {

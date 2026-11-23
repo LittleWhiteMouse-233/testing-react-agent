@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 def model_profile_values(**profile_parameters: object) -> dict[str, Any]:
     return {
         "id": "default", "mode": "scripted", "model": "deterministic",
-        "temperature": 0, "timeout_seconds": 60,
+        "timeout_seconds": 60,
         "context_window_tokens": 32768, "max_output_tokens": 2048,
         "characters_per_token": 1.5, "tokens_per_image": 1024,
         "context_safety_margin_tokens": 1024,

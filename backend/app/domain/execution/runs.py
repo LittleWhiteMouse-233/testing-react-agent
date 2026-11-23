@@ -113,7 +113,7 @@ class TestRunEnvironmentSnapshot(BaseModel):
     execution: ExecutionSettings
     prompt_fingerprints_by_task_type: dict[TestTaskType, Annotated[str, Field(min_length=1)] | None]
     app_version: str = Field(min_length=1)
-    execution_protocol_version: Literal["13"]
+    execution_protocol_version: Literal["14"]
 
     @model_validator(mode="after")
     def task_types_are_complete(self) -> "TestRunEnvironmentSnapshot":

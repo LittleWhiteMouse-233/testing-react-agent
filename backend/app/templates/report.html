@@ -11,6 +11,8 @@
     .PASS{color:#389e0d}.FAIL{color:#cf1322}.BLOCKED{color:#d46b08}.CANCELLED{color:#595959}
     section{margin:28px 0}.task,.task-events,.skill-package{border:1px solid #d9d9d9;border-radius:10px;padding:18px;margin:14px 0;min-width:0}
     .task-events>summary{font-weight:600}.task-events[open]>summary{margin-bottom:18px}
+    .reasoning-block{margin:8px 0;padding:6px 8px;border-radius:4px;background:#f3eef9;color:#513668}
+    .reasoning-block summary{font-weight:600}.reasoning-block>div{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
     summary,button{cursor:pointer}summary{overflow-wrap:anywhere}summary:focus-visible,button:focus-visible{outline:2px solid #1677ff;outline-offset:3px}
     img{max-width:100%;border:1px solid #eee}.meta,.message-count{color:#667085}code,pre,.task p,.skill-package p{white-space:pre-wrap;overflow-wrap:anywhere}
     .message-block{margin:10px 0}.message-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
@@ -49,6 +51,8 @@
           {% for block in message.content %}
             {% if block.type == 'text' %}
               {{ message_text(block.text, 'event-' ~ entry.sequence ~ '-text-' ~ loop.index0) }}
+            {% elif block.type in ('reasoning_text', 'reasoning_summary') %}
+              <details class="reasoning-block"><summary>{{ '思考摘要' if block.type == 'reasoning_summary' else '思考内容' }}</summary><div>{{ block.text | e | replace('\r', '&#13;' | safe) }}</div></details>
             {% elif block.type == 'image_artifact' and image_data_urls.get(block.artifact_id) %}
               <img src="{{ image_data_urls[block.artifact_id] }}" alt="运行图片 {{ block.artifact_id }}">
             {% endif %}

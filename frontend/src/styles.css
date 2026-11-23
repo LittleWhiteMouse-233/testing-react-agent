@@ -164,6 +164,9 @@ dd { margin-left: 0; font-size: 12px; white-space: pre-wrap; }
 .tool-call { margin-top: 8px; background: #f5f7fa; padding: 6px; border-radius: 4px; }
 .tool-call summary { color: #52719b; overflow-wrap: anywhere; }
 .tool-call .mono { font-size: 9px; }
+.reasoning-block { margin-top: 8px; padding: 6px 8px; border-radius: 4px; background: #f3eef9; color: #513668; }
+.reasoning-block summary { cursor: pointer; font-weight: 600; }
+.reasoning-block > div { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .error-text { color: #bb4636; }
 .event-footer { border-top: 1px solid #e8e8ed; font-size: 10px; color: var(--muted); padding: 8px 0; flex-shrink: 0; }
 .history-content { padding: 16px 24px; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }

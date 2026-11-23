@@ -11,20 +11,23 @@ from langchain_core.messages import (
 )
 
 from app.domain.execution import (
+    RunAIContentBlock,
     RunAIMessage,
     RunContentBlock,
     RunHumanMessage,
     RunImageArtifactBlock,
     RunInvalidToolCall,
     RunMessage,
+    RunReasoningBlock,
     RunSystemMessage,
     RunTextBlock,
     RunToolCall,
     RunToolMessage,
 )
+from app.domain.resources import ModelProtocol
 
 
-def project_run_message(message: BaseMessage) -> RunMessage:
+def project_run_message(message: BaseMessage, *, protocol: ModelProtocol | None = None) -> RunMessage:
     """The only LangChain message to stable public message conversion.
 
     Image data is deliberately never dumped. Its standard block id is the
@@ -34,29 +37,58 @@ def project_run_message(message: BaseMessage) -> RunMessage:
 
     if message.id is None:
         raise ValueError("public messages require an id assigned by add_messages")
-    content = _project_content(message)
-    common = {"message_id": message.id, "content": content}
-    if isinstance(message, SystemMessage):
-        return RunSystemMessage(**common)
-    if isinstance(message, HumanMessage):
-        return RunHumanMessage(**common)
     if isinstance(message, AIMessage):
         return RunAIMessage(
-            **common,
+            message_id=message.id, content=_project_ai_content(message, protocol),
             tool_calls=[RunToolCall(id=call.get("id"), name=call["name"], arguments=call["args"])
                         for call in message.tool_calls],
             invalid_tool_calls=[RunInvalidToolCall(id=call.get("id"), name=call.get("name"),
                                                    arguments=call.get("args"), error=call.get("error"))
                                 for call in message.invalid_tool_calls],
         )
+    content = _project_content(message)
+    if isinstance(message, SystemMessage):
+        return RunSystemMessage(message_id=message.id, content=content)
+    if isinstance(message, HumanMessage):
+        return RunHumanMessage(message_id=message.id, content=content)
     if isinstance(message, ToolMessage):
         return RunToolMessage(
-            **common,
+            message_id=message.id, content=content,
             tool_call_id=message.tool_call_id,
             name=message.name,
             status=message.status,
         )
     raise TypeError(f"unsupported LangChain message: {type(message).__name__}")
+
+
+def _reasoning_parts(parts: object, part_type: str) -> list[str]:
+    if not isinstance(parts, list):
+        return []
+    return [part["text"] for part in parts if isinstance(part, dict) and part.get("type") == part_type
+            and isinstance(part.get("text"), str) and part["text"].strip()]
+
+
+def _project_ai_content(message: AIMessage, protocol: ModelProtocol | None) -> list[RunAIContentBlock]:
+    if protocol is None or isinstance(message.content, str):
+        return [*_project_content(message)]
+    blocks: list[RunAIContentBlock] = []
+    for native in message.content:
+        block_type = native.get("type") if isinstance(native, dict) else None
+        if isinstance(native, dict) and protocol == "responses" and block_type == "reasoning":
+            body = _reasoning_parts(native.get("content"), "reasoning_text")
+            if body:
+                blocks.extend(RunReasoningBlock(type="reasoning_text", text=text) for text in body)
+            else:
+                blocks.extend(RunReasoningBlock(type="reasoning_summary", text=text)
+                              for text in _reasoning_parts(native.get("summary"), "summary_text"))
+        elif isinstance(native, dict) and protocol == "messages" and block_type in {"thinking", "redacted_thinking"}:
+            thinking = native.get("thinking") if block_type == "thinking" else None
+            if isinstance(thinking, str) and thinking.strip():
+                blocks.append(RunReasoningBlock(type="reasoning_text", text=thinking))
+        else:
+            # Let the provider's public content_blocks translator handle ordinary blocks.
+            blocks.extend(_project_content(message.model_copy(update={"content": [native]})))
+    return blocks
 
 
 def _project_content(message: BaseMessage) -> list[RunContentBlock]:

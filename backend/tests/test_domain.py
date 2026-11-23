@@ -198,6 +198,7 @@ def test_profile_serialization_excludes_credentials_without_changing_model() -> 
     settings = build_model_profile(
         id="audited",
         mode="real",
+        protocol="responses",
         base_url="https://example.invalid/v1",
         api_key="secret",
         model="vision",
@@ -212,7 +213,7 @@ def test_profile_serialization_excludes_credentials_without_changing_model() -> 
 
 def test_model_client_uses_the_explicit_profile_and_retains_its_credentials() -> None:
     snapshot = build_model_profile(
-        id="selected", mode="real", base_url="https://model.invalid/v1", api_key="snapshot-secret")
+        id="selected", mode="real", protocol="responses", base_url="https://model.invalid/v1", api_key="snapshot-secret")
     client = create_model_client(snapshot)
     assert client.model_id == "selected"
     assert client.profile_snapshot.api_key == "snapshot-secret"

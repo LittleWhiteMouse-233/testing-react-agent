@@ -18,7 +18,6 @@ const plan: TestPlan = {
       mode: "scripted",
       model: "deterministic",
       base_url: null,
-      temperature: 0,
       timeout_seconds: 60,
       context_window_tokens: 32768,
       max_output_tokens: 2048,

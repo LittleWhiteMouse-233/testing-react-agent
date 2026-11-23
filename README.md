@@ -149,7 +149,7 @@ $env:TEST_AGENT_CONFIG_PATH = "D:/agent-config/config.toml"
 
 ### 模型服务
 
-真实使用需要兼容 OpenAI Chat Completions 的模型服务。规划与执行模型均需支持工具调用，以及实际使用的文字和图片输入。Act、Judge 和 Goal 共用一个执行模型。
+每份真实模型配置必须选择 OpenAI Responses（`responses`）或 Anthropic Messages（`messages`）。规划与执行可以选择不同的协议和服务。两者都需要支持工具调用，以及实际使用的文字和图片输入。Act、Judge 和 Goal 共用一个执行模型。
 
 样板中的首个 profile 是 `scripted` 测试模型，没有显式执行场景时会阻塞，不能用它验证真实电视。在实际配置中保留应用及执行参数，将模型列表替换为以下完整 profile，并将占位值和容量改为服务实际支持的值：
 
@@ -157,10 +157,11 @@ $env:TEST_AGENT_CONFIG_PATH = "D:/agent-config/config.toml"
 [[llm.profiles]]
 id = "tv-model"
 mode = "real"
+protocol = "responses"
 base_url = "https://provider.example/v1"
 api_key = "replace-with-your-key"
 model = "replace-with-your-model"
-temperature = 0
+request_parameters = '{"temperature":0,"reasoning":{"summary":"auto"}}'
 timeout_seconds = 60
 context_window_tokens = 32768
 max_output_tokens = 2048
@@ -169,7 +170,11 @@ tokens_per_image = 1024
 context_safety_margin_tokens = 1024
 ```
 
-`base_url` 填写服务的 OpenAI 兼容 API 基地址。上例仅说明文件格式，不表示任意服务都支持该容量。
+`base_url` 填写协议 SDK 的基地址。例如 OpenAI 填 `https://api.openai.com/v1`，Anthropic 填 `https://api.anthropic.com`，DeepSeek 的 Messages 兼容服务填 `https://api.deepseek.com/anthropic`。客户端会追加相应的调用路径。
+
+设置页的“请求参数 JSON”接受一个 JSON 对象，在 TOML 中使用包含该对象的字符串。留空或填写 `{}` 使用服务默认值。例如支持自适应思考的 Messages 模型可填写 `{"thinking":{"type":"adaptive","display":"summarized"}}`。温度在此对象内填写。参数随配置在设置、计划和运行快照中可见，认证请填写独立的模型令牌。
+
+执行、历史及报告在 AI 消息内以“思考内容”或“思考摘要”展示服务返回的可读文字，点击子卡标题可展开原文。规划和执行都会把窗口选中的原生消息及配对的工具回执交给下一轮，签名和密文仅随原生消息续接。Responses 默认省略 `store`，可在请求参数里显式设置。当前客户端在 `store:false` 时仅回传带 `encrypted_content` 的思考条目，只有明文的兼容服务可沿用默认设置。部分 Claude 模型校验签名前的消息，裁剪历史或替换旧图片可能使相应的思考块失效。[Anthropic 前缀校验](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)
 
 多模型时添加多个 `[[llm.profiles]]`，每份配置使用唯一 `id`。在 `[llm]` 中通过必填的 `planning_model_id` 和 `execution_model_id` 选择对应 ID；两个选择都必须存在。使用上面的 `tv-model` 示例时，将两个选择也设为 `tv-model`。省略可选项时不要填写空字符串。
 
@@ -179,9 +184,10 @@ context_safety_margin_tokens = 1024
 |---|---|
 | `id` | 必填，唯一、非空 |
 | `mode` | 必填，样板为 `scripted`；真实服务填写 `real` |
+| `protocol` | `real` 必填，`responses` 或 `messages` |
 | `base_url`、`api_key` | `real` 模式必填 |
 | `model` | 必填，填写真实模型名称；样板测试模型为 `deterministic` |
-| `temperature` | `0` |
+| `request_parameters` | 可选，公开请求体 JSON 对象，可配置 `temperature` 及选定服务支持的扩展 |
 | `timeout_seconds` | `60` 秒，必须大于零 |
 | `context_window_tokens` | `32768`，至少 `2048` |
 | `max_output_tokens` | `2048`，必须大于零 |
@@ -189,9 +195,11 @@ context_safety_margin_tokens = 1024
 | `tokens_per_image` | `1024`，单图容量估算，必须大于零 |
 | `context_safety_margin_tokens` | `1024`，安全余量，可为零 |
 
-除模拟模型可以省略服务地址与密钥外，表中模型参数都需显式填写，Python 不提供固定参数默认值。输出预留与安全余量之和必须小于上下文总容量。必需的任务、观察或技能资料装不下时，运行会因容量不足阻塞。格式错误、空 profile 列表、重复 ID、未知字段或无效选择会阻止启动。
+模拟模型可以省略协议、服务地址、令牌与请求参数。模型容量与时间参数需显式填写，输出预留与安全余量之和必须小于上下文总容量。必需的任务、观察或技能资料装不下时，运行会因容量不足阻塞。格式错误、空 profile 列表、重复 ID、未知配置项或无效选择会阻止启动。
 
 模型适配性可用[独立模型检测](user_scripts/README.md#检查模型服务)排查；该检测支持的协议范围与应用实际使用的协议分别定义。
+
+验收实际端点时，为两种协议分别配置真实模型并使用同一个需要工具观察的用例。确认计划后运行，在执行时间线核对首次模型调用、对应工具回执和模型收到回执后的下一次决策。若服务返回可读思考，展开该次 AI 消息，并在历史详情、JSON 和离线 HTML 导出中核对同一段文字。
 
 ### 系统指导文本
 

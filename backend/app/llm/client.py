@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
+from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 from langgraph.types import default_retry_on  # type: ignore[reportPrivateImportUsage]
@@ -41,7 +42,7 @@ def create_model_client(profile: LLMProfileSettings) -> ChatModelClient:
 
 
 class RealChatModelClient:
-    """一个 OpenAI-compatible profile 的配置化 LangChain 客户端。"""
+    """使用固定 profile 对应的原生消息协议。"""
 
     def __init__(self, profile: LLMProfileSettings) -> None:
         self.profile_snapshot = profile
@@ -56,12 +57,24 @@ class RealChatModelClient:
 
     def create_model(self) -> BaseChatModel:
         profile = self.profile_snapshot
-        return ChatOpenAI(**{
+        options: dict[str, Any] = {
             "base_url": profile.base_url,
             "api_key": profile.api_key,
             "model": profile.model,
-            "temperature": profile.temperature,
             "timeout": profile.timeout_seconds,
             "max_retries": 0,
-            "max_tokens": profile.max_output_tokens,
-        })
+        }
+        parameters = dict(profile.request_parameters)
+        if profile.protocol == "messages":
+            for name in ("temperature", "thinking", "output_config"):
+                if name in parameters:
+                    options[name] = parameters.pop(name)
+            return ChatAnthropic(**options, max_tokens_to_sample=profile.max_output_tokens, output_version="v0",
+                                 model_kwargs={"extra_body": parameters} if parameters else {})
+        if profile.protocol == "responses":
+            for name in ("temperature", "reasoning", "include", "store"):
+                if name in parameters:
+                    options[name] = parameters.pop(name)
+            return ChatOpenAI(**options, max_completion_tokens=profile.max_output_tokens, use_responses_api=True,
+                              use_previous_response_id=False, output_version="responses/v1", extra_body=parameters or None)
+        raise ValueError("真实模型必须选择模型协议")

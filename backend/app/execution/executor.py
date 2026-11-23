@@ -39,6 +39,7 @@ from app.domain.execution import (
 )
 from app.domain.ids import TaskRunId
 from app.domain.planning import TestTask, TestTaskType
+from app.domain.resources import ModelProtocol
 from app.execution.task_agent import MESSAGE_PUBLISHING_NODES, TaskAgentContext, TaskAgentFactory, TaskAgentBuildParams
 from app.execution.task_agent_events import TaskNodeTiming
 from app.persistence.run_repository import SqlAlchemyRunRepository
@@ -233,7 +234,7 @@ class RunExecutor:
                 node_updates = part["data"]
                 if not isinstance(node_updates, dict):
                     raise TypeError("LangGraph updates stream must contain a node mapping")
-                await self._publish_message_updates(test_run_id, task_run_id, node_updates)
+                await self._publish_message_updates(test_run_id, task_run_id, node_updates, build_params.model_profile.protocol)
                 for update in node_updates.values():
                     if not isinstance(update, dict):
                         continue
@@ -265,6 +266,7 @@ class RunExecutor:
         test_run_id: str,
         task_run_id: str,
         node_updates: Mapping[str, object],
+        protocol: ModelProtocol | None,
     ) -> None:
         for node_name, update in node_updates.items():
             # Only application-owned publication boundaries expose messages.
@@ -281,7 +283,7 @@ class RunExecutor:
             for message in normalized_messages:
                 if not isinstance(message, BaseMessage):
                     raise TypeError("updates.messages must contain BaseMessage")
-                projected = project_run_message(message)
+                projected = project_run_message(message, protocol=protocol)
                 message_events.append(
                     (
                         MessageAppendedEvent(

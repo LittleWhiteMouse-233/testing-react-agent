@@ -5,8 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import Ajv2020 from "ajv/dist/2020.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { $api, apiErrorMessage } from "../api/client";
-import type { ApiValidationError, SettingsResponse } from "../api/contracts";
-import { resolveSettingsSchema, settingsFieldErrors, settingsSchemaErrors, settingsSchemaProperties, settingsValueAtPath, toSettingsDraft } from "../settingsForm";
+import type { ApiValidationError, SettingsResponse, SettingsUpdateRequest } from "../api/contracts";
+import { resolveSettingsSchema, settingsFieldErrors, settingsFromDraft, settingsSchemaErrors, settingsSchemaProperties, settingsValueAtPath, toSettingsDraft } from "../settingsForm";
 import type { SettingsDraft, SettingsPath, SettingsSchema } from "../settingsForm";
 import PageHeading from "../PageHeading";
 
@@ -53,7 +53,7 @@ export default function SettingsPage() {
     if (query.isFetchedAfterMount && query.isSuccess && !snapshot) acceptSettings(query.data);
   }, [query.data, query.isFetchedAfterMount, query.isSuccess, snapshot]);
 
-  const validate = useMemo(() => snapshot ? new Ajv2020({ allErrors: true, strict: false, validateFormats: false }).compile<SettingsDraft>(snapshot.settings_schema) : null, [snapshot?.settings_schema]);
+  const validate = useMemo(() => snapshot ? new Ajv2020({ allErrors: true, strict: false, validateFormats: false }).compile<SettingsUpdateRequest["settings"]>(snapshot.settings_schema) : null, [snapshot?.settings_schema]);
   const save = $api.useMutation("put", "/api/settings", {
     onSuccess: (response) => {
       queryClient.setQueryData($api.queryOptions("get", "/api/settings", {}).queryKey, response);
@@ -71,7 +71,7 @@ export default function SettingsPage() {
 
   function submitSettings() {
     if (!snapshot || !validate) return;
-    const draft = form.getFieldsValue(true);
+    const draft = settingsFromDraft(form.getFieldsValue(true));
     setSaveError("");
     if (!validate(draft)) {
       showValidationErrors(settingsSchemaErrors(validate.errors));
@@ -83,7 +83,7 @@ export default function SettingsPage() {
 
   function updateFieldErrors(changedPaths: SettingsPath[]) {
     if (!errors.length || !validate) return;
-    const draft = form.getFieldsValue(true);
+    const draft = settingsFromDraft(form.getFieldsValue(true));
     const schemaErrors = validate(draft) ? [] : settingsSchemaErrors(validate.errors);
     const retained = errors.filter((error) => !changedPaths.some((path) =>
       error.loc.slice(0, Math.min(error.loc.length, path.length)).every((part, index) => part === path[index])));
@@ -120,7 +120,7 @@ function SettingsFields({ form, snapshot, errors }: { form: FormInstance<Setting
     const title = schema.title ?? String(path.at(-1) ?? "");
     const activationTag = path.length === 1 && <Tag>{schema["x-requires-restart"] === false ? "新工作生效" : "重启生效"}</Tag>;
     const fieldErrors = settingsFieldErrors(errors, path);
-    if (schema.type === "object") {
+    if (schema.type === "object" && !schema["x-json-editor"]) {
       const showTitle = path.length > 0 && typeof path.at(-1) === "string";
       return <section key={path.join(".")} data-settings-path={JSON.stringify(path)} tabIndex={-1} className={showTitle ? "settings-section" : "settings-fields"}>
         {showTitle && <h2>{title} {activationTag}</h2>}
@@ -153,7 +153,8 @@ function SettingsFields({ form, snapshot, errors }: { form: FormInstance<Setting
     }) : schema.enum?.map((value) => ({ label: String(value), value }));
     const nullable = schema.anyOf?.some((choice) => choice.type === "null");
     let control;
-    if (options) control = <Select aria-label={title} options={options} />;
+    if (schema["x-json-editor"]) control = <Input.TextArea aria-label={title} rows={4} spellCheck={false} className="mono" />;
+    else if (options) control = <Select aria-label={title} options={options} allowClear={nullable} />;
     else if (schema.type === "boolean") control = <Checkbox aria-label={title} />;
     else if (schema.type === "integer" || schema.type === "number") control = <InputNumber aria-label={title} style={{ width: "100%" }} />;
     else if (schema.format === "password") {

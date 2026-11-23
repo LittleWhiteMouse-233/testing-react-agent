@@ -432,7 +432,8 @@ it("filters live messages and tool calls by group or type across a reconnect", a
   const receipt = runEvent(5, report.events[0]!.event);
   report.events = [
     runEvent(1, { ...task, type: "cycle.started", cycle_count: 1 }),
-    runEvent(2, { ...task, type: "message.appended", message: { role: "ai", message_id: "request", content: [],
+    runEvent(2, { ...task, type: "message.appended", message: { role: "ai", message_id: "request", content: [
+      { type: "reasoning_text", text: "读取观察\n再判断" }, { type: "reasoning_summary", text: "核对状态" }],
       tool_calls: [{ id: call.call_id, name: call.tool_name, arguments: {} }], invalid_tool_calls: [] } }),
     runEvent(3, { ...call, type: "tool.started" }),
   ];
@@ -445,6 +446,13 @@ it("filters live messages and tool calls by group or type across a reconnect", a
   expect(sequences()).toEqual(["#2", "#5"]);
   expect(within(timeline).getByText("截图前观察")).toBeInTheDocument();
   expect(timeline.querySelector(".tool-call summary")).toHaveTextContent("fixture_inspect call-1");
+  const reasoning = within(timeline).getByText("思考内容");
+  const summary = within(timeline).getByText("思考摘要");
+  expect(reasoning.closest("details")).not.toHaveAttribute("open");
+  fireEvent.click(reasoning);
+  expect(reasoning.closest("details")).toHaveAttribute("open");
+  expect(reasoning.closest("details")?.textContent).toContain("读取观察\n再判断");
+  expect(summary.closest("details")).not.toHaveAttribute("open");
 
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "筛选事件类型" }));
   const toolGroup = await screen.findByRole("treeitem", { name: "工具调用" });

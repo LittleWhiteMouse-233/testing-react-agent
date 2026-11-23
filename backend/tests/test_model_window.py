@@ -28,7 +28,6 @@ def model_profile(
         mode="scripted",
         model="deterministic",
         base_url=None,
-        temperature=0,
         timeout_seconds=60,
         context_window_tokens=context_window_tokens,
         max_output_tokens=max_output_tokens,

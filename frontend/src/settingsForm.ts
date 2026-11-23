@@ -1,7 +1,7 @@
 import type { ErrorObject } from "ajv";
-import type { ApiValidationError, SettingsResponse, SettingsUpdateRequest } from "./api/contracts";
+import type { ApiValidationError, SettingsResponse } from "./api/contracts";
 
-export type SettingsDraft = SettingsUpdateRequest["settings"];
+export type SettingsDraft = ReturnType<typeof toSettingsDraft>;
 export type SettingsPath = (string | number)[];
 
 // The JSON Schema subset emitted by the backend's current configuration models.
@@ -27,12 +27,32 @@ export interface SettingsSchema {
   "x-requires-restart"?: boolean;
   "x-options-path"?: string[];
   "x-option-value"?: string;
+  "x-json-editor"?: boolean;
 }
 
-export function toSettingsDraft(response: SettingsResponse): SettingsDraft {
+export function toSettingsDraft(response: SettingsResponse) {
   return { ...response.settings, llm: { ...response.settings.llm,
-    profiles: response.settings.llm.profiles.map(({ api_key_configured, ...profile }) => profile)
+    profiles: response.settings.llm.profiles.map(({ api_key_configured, request_parameters, ...profile }) => ({
+      ...profile, request_parameters: request_parameters && Object.keys(request_parameters).length ? JSON.stringify(request_parameters, null, 2) : ""
+    }))
   } };
+}
+
+export function settingsFromDraft(draft: SettingsDraft) {
+  return { ...draft, llm: { ...draft.llm, profiles: draft.llm.profiles.map((profile) => {
+    const input = profile.request_parameters?.trim();
+    let requestParameters: unknown = {};
+    if (input) {
+      try {
+        requestParameters = JSON.parse(input, (_key, value: unknown) => {
+          if (typeof value === "number" && !Number.isFinite(value)) throw new RangeError("JSON number out of range");
+          return value;
+        });
+      }
+      catch { requestParameters = input; } // The object schema locates invalid JSON at its editor.
+    }
+    return { ...profile, request_parameters: requestParameters };
+  }) } };
 }
 
 export function resolveSettingsSchema(schema: SettingsSchema, root: SettingsSchema): SettingsSchema {
@@ -63,7 +83,7 @@ export function settingsFieldErrors(errors: ApiValidationError[], path: Settings
 }
 
 export function settingsSchemaErrors(errors: ErrorObject[] | null | undefined): ApiValidationError[] {
-  return (errors ?? []).filter((error) => error.keyword !== "anyOf").map((error) => {
+  return (errors ?? []).filter((error) => !["anyOf", "if", "not"].includes(error.keyword)).map((error) => {
     const loc: SettingsPath = error.instancePath.split("/").slice(1).map((part) => {
       const name = part.replace(/~1/g, "/").replace(/~0/g, "~");
       return /^\d+$/.test(name) ? Number(name) : name;
@@ -76,7 +96,8 @@ export function settingsSchemaErrors(errors: ErrorObject[] | null | undefined): 
       minLength: `至少填写 ${error.params.limit} 个字符`,
       minItems: `至少保留 ${error.params.limit} 项`,
       required: "请填写此项",
-      type: "数值类型不正确",
+      type: loc.at(-1) === "request_parameters" ? "请输入有效的 JSON 对象" : loc.at(-1) === "protocol" ? "请选择模型协议" : "类型不正确",
+      propertyNames: `请求字段 ${error.params.propertyName} 由应用管理`,
       enum: "请选择有效选项"
     };
     return { loc, msg: messages[error.keyword] ?? error.message ?? "配置不合法" };

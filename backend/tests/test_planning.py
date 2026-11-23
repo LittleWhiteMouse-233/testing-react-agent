@@ -34,6 +34,7 @@ from app.resources.prompts import PromptCatalog
 from app.resources.static_resources import SkillResourceProvider
 from mcp_support import PNG_BASE64, build_client, load_mcp_client_provider, read_records, resource_runtime, tool_round, write_mcp_config
 from config_support import build_model_profile, build_planning_settings
+from model_http_support import responses_tool_reply
 
 
 def install_model(client: TestClient, model: ScriptedChatModelClient, monkeypatch: pytest.MonkeyPatch) -> Container:
@@ -257,25 +258,18 @@ async def test_real_planning_tool_calling_validates_finish(
         payload = json.loads(request.content)
         assert "response_format" not in payload
         assert payload["parallel_tool_calls"] is True
-        assert {entry["function"]["name"] for entry in payload["tools"]} == {
+        assert request.url.path == "/v1/responses"
+        assert {entry["name"] for entry in payload["tools"]} == {
             "finish_plan", "load_skill", "list_resources", "read_resource",
         }
-        initial_input = json.loads(payload["messages"][1]["content"])
+        initial_input = json.loads(payload["input"][1]["content"])
         assert not {"max_cycles", "max_tool_calls_per_round", "planning_setting"}.intersection(initial_input)
         arguments = {"title": "缺少任务"} if len(requests) <= invalid_attempts else expected_plan.model_dump(mode="json")
-        return httpx.Response(200, json={
-            "id": "planning-response", "object": "chat.completion", "created": 0, "model": "test",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": "", "tool_calls": [{
-                    "id": f"finish-{len(requests)}", "type": "function",
-                    "function": {"name": "finish_plan", "arguments": json.dumps(arguments)},
-                }],
-            }}],
-        })
+        return responses_tool_reply("test", "finish_plan", f"finish-{len(requests)}", json.dumps(arguments))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
         monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=http_client))
-        profile = build_model_profile(id="planner", mode="real", model="test", base_url="https://model.invalid/v1", api_key="test-key")
+        profile = build_model_profile(id="planner", mode="real", protocol="responses", model="test", base_url="https://model.invalid/v1", api_key="test-key")
         model = RealChatModelClient(profile)
         context = graph_context(model_response_max_attempts=correction_limit).model_copy(update={"planning_model": profile})
         graph = PlanningGraph(PromptCatalog().prompt_for_activity(AgentActivity.PLANNING))
@@ -300,23 +294,16 @@ async def test_malformed_planning_call_is_corrected_with_valid_message_history(
         payload = json.loads(request.content)
         if request_count == 2:
             # Providers reject an unresolved malformed call in the next request.
-            assert all(not message.get("tool_calls") for message in payload["messages"])
-            assert payload["messages"][-1]["role"] == "user"
+            assert all(item.get("type") != "function_call" for item in payload["input"])
+            assert payload["input"][-1]["role"] == "user"
         assert payload["parallel_tool_calls"] is False
         arguments = "{" if request_count == 1 and malformed_json else expected_draft().model_dump_json()
         call_id = "" if request_count == 1 and not malformed_json else f"finish-{request_count}"
-        return httpx.Response(200, json={
-            "id": "response", "object": "chat.completion", "created": 0, "model": "test",
-            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": "", "tool_calls": [{
-                    "id": call_id, "type": "function", "function": {"name": "finish_plan", "arguments": arguments},
-                }],
-            }}],
-        })
+        return responses_tool_reply("test", "finish_plan", call_id, arguments)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
         monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=http_client))
-        profile = build_model_profile(mode="real", model="test", base_url="https://model.invalid/v1", api_key="test-key")
+        profile = build_model_profile(mode="real", protocol="responses", model="test", base_url="https://model.invalid/v1", api_key="test-key")
         result = await PlanningGraph(None).generate(
             graph_context(max_tool_calls_per_round=1).model_copy(update={"planning_model": profile}), model_client=RealChatModelClient(profile),
             resource_tools=await planning_resource_tools(tmp_path),
@@ -344,7 +331,7 @@ async def test_planning_model_retries_remain_in_one_cycle(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
         monkeypatch.setattr("app.llm.client.ChatOpenAI", partial(ChatOpenAI, http_async_client=http_client))
-        profile = build_model_profile(id="planner", mode="real", model="test", base_url="https://model.invalid/v1",
+        profile = build_model_profile(id="planner", mode="real", protocol="responses", model="test", base_url="https://model.invalid/v1",
                                       api_key="test-key", timeout_seconds=0.1)
         with pytest.raises(PlanningFailure, match="模型调用超时" if failure == "timeout" else "503"):
             await PlanningGraph(None).generate(graph_context(model_call_max_attempts=transport_attempts).model_copy(update={"planning_model": profile}),

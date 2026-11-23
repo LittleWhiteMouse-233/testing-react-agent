@@ -561,7 +561,7 @@ export interface components {
             api_key?: string | null;
             /**
              * 服务地址
-             * @description 真实模型的 OpenAI 兼容 API 基地址。
+             * @description 填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。
              */
             base_url?: string | null;
             /**
@@ -601,10 +601,17 @@ export interface components {
              */
             model: string;
             /**
-             * 生成温度
-             * @description 模型服务的 temperature 请求参数。
+             * 模型协议
+             * @description 真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。
              */
-            temperature: number;
+            protocol?: ("responses" | "messages") | null;
+            /**
+             * 请求参数 JSON
+             * @description 可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。
+             */
+            request_parameters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /**
              * 模型请求超时
              * @description 每次模型调用的超时秒数。
@@ -623,7 +630,7 @@ export interface components {
         "LLMProfileSettings-Output": {
             /**
              * 服务地址
-             * @description 真实模型的 OpenAI 兼容 API 基地址。
+             * @description 填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。
              */
             base_url?: string | null;
             /**
@@ -663,10 +670,17 @@ export interface components {
              */
             model: string;
             /**
-             * 生成温度
-             * @description 模型服务的 temperature 请求参数。
+             * 模型协议
+             * @description 真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。
              */
-            temperature: number;
+            protocol?: ("responses" | "messages") | null;
+            /**
+             * 请求参数 JSON
+             * @description 可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。
+             */
+            request_parameters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /**
              * 模型请求超时
              * @description 每次模型调用的超时秒数。
@@ -687,7 +701,7 @@ export interface components {
             api_key_configured: boolean;
             /**
              * 服务地址
-             * @description 真实模型的 OpenAI 兼容 API 基地址。
+             * @description 填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。
              */
             base_url?: string | null;
             /**
@@ -727,10 +741,17 @@ export interface components {
              */
             model: string;
             /**
-             * 生成温度
-             * @description 模型服务的 temperature 请求参数。
+             * 模型协议
+             * @description 真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。
              */
-            temperature: number;
+            protocol?: ("responses" | "messages") | null;
+            /**
+             * 请求参数 JSON
+             * @description 可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。
+             */
+            request_parameters?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /**
              * 模型请求超时
              * @description 每次模型调用的超时秒数。
@@ -1151,7 +1172,7 @@ export interface components {
          */
         RunAIMessage: {
             /** Content */
-            content: (components["schemas"]["RunTextBlock"] | components["schemas"]["RunImageArtifactBlock"])[];
+            content: (components["schemas"]["RunTextBlock"] | components["schemas"]["RunImageArtifactBlock"] | components["schemas"]["RunReasoningBlock"])[];
             /** Invalid Tool Calls */
             invalid_tool_calls: components["schemas"]["RunInvalidToolCall"][];
             /** Message Id */
@@ -1220,6 +1241,19 @@ export interface components {
              * @enum {string}
              */
             type: "run.cancelled" | "run.finished" | "run.started";
+        };
+        /**
+         * RunReasoningBlock
+         * @description AI 消息中的可读思考正文或明确标记的摘要。
+         */
+        RunReasoningBlock: {
+            /** Text */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "reasoning_summary" | "reasoning_text";
         };
         /**
          * RunSystemMessage
@@ -1742,7 +1776,7 @@ export interface components {
              * Execution Protocol Version
              * @constant
              */
-            execution_protocol_version: "13";
+            execution_protocol_version: "14";
             /** Prompt Fingerprints By Task Type */
             prompt_fingerprints_by_task_type: {
                 [key: string]: string | null;

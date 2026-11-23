@@ -511,6 +511,16 @@
       "LLMProfileSettings-Input": {
         "additionalProperties": false,
         "description": "不可变模型部署参数；工作准备时固定副本，公开输出排除令牌。",
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "real"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
         "properties": {
           "api_key": {
             "anyOf": [
@@ -535,7 +545,7 @@
                 "type": "null"
               }
             ],
-            "description": "真实模型的 OpenAI 兼容 API 基地址。",
+            "description": "填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。",
             "title": "服务地址"
           },
           "characters_per_token": {
@@ -584,10 +594,70 @@
             "title": "模型名称",
             "type": "string"
           },
-          "temperature": {
-            "description": "模型服务的 temperature 请求参数。",
-            "title": "生成温度",
-            "type": "number"
+          "protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "responses",
+                  "messages"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。",
+            "title": "模型协议"
+          },
+          "request_parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。",
+            "propertyNames": {
+              "not": {
+                "enum": [
+                  "api_key",
+                  "authorization",
+                  "background",
+                  "base_url",
+                  "container",
+                  "conversation",
+                  "extra_body",
+                  "extra_headers",
+                  "extra_query",
+                  "headers",
+                  "input",
+                  "instructions",
+                  "max_completion_tokens",
+                  "max_output_tokens",
+                  "max_retries",
+                  "max_tokens",
+                  "max_tool_calls",
+                  "mcp_servers",
+                  "messages",
+                  "model",
+                  "output_version",
+                  "parallel_tool_calls",
+                  "previous_response_id",
+                  "prompt",
+                  "stream",
+                  "stream_options",
+                  "system",
+                  "timeout",
+                  "tool_choice",
+                  "tools",
+                  "truncation",
+                  "use_previous_response_id",
+                  "use_responses_api",
+                  "x-api-key"
+                ]
+              }
+            },
+            "title": "请求参数 JSON",
+            "type": "object",
+            "x-json-editor": true
           },
           "timeout_seconds": {
             "description": "每次模型调用的超时秒数。",
@@ -606,7 +676,6 @@
           "id",
           "mode",
           "model",
-          "temperature",
           "timeout_seconds",
           "context_window_tokens",
           "max_output_tokens",
@@ -614,12 +683,32 @@
           "tokens_per_image",
           "context_safety_margin_tokens"
         ],
+        "then": {
+          "properties": {
+            "protocol": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
         "title": "LLMProfileSettings",
         "type": "object"
       },
       "LLMProfileSettings-Output": {
         "additionalProperties": false,
         "description": "不可变模型部署参数；工作准备时固定副本，公开输出排除令牌。",
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "real"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
         "properties": {
           "base_url": {
             "anyOf": [
@@ -630,7 +719,7 @@
                 "type": "null"
               }
             ],
-            "description": "真实模型的 OpenAI 兼容 API 基地址。",
+            "description": "填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。",
             "title": "服务地址"
           },
           "characters_per_token": {
@@ -679,10 +768,70 @@
             "title": "模型名称",
             "type": "string"
           },
-          "temperature": {
-            "description": "模型服务的 temperature 请求参数。",
-            "title": "生成温度",
-            "type": "number"
+          "protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "responses",
+                  "messages"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。",
+            "title": "模型协议"
+          },
+          "request_parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。",
+            "propertyNames": {
+              "not": {
+                "enum": [
+                  "api_key",
+                  "authorization",
+                  "background",
+                  "base_url",
+                  "container",
+                  "conversation",
+                  "extra_body",
+                  "extra_headers",
+                  "extra_query",
+                  "headers",
+                  "input",
+                  "instructions",
+                  "max_completion_tokens",
+                  "max_output_tokens",
+                  "max_retries",
+                  "max_tokens",
+                  "max_tool_calls",
+                  "mcp_servers",
+                  "messages",
+                  "model",
+                  "output_version",
+                  "parallel_tool_calls",
+                  "previous_response_id",
+                  "prompt",
+                  "stream",
+                  "stream_options",
+                  "system",
+                  "timeout",
+                  "tool_choice",
+                  "tools",
+                  "truncation",
+                  "use_previous_response_id",
+                  "use_responses_api",
+                  "x-api-key"
+                ]
+              }
+            },
+            "title": "请求参数 JSON",
+            "type": "object",
+            "x-json-editor": true
           },
           "timeout_seconds": {
             "description": "每次模型调用的超时秒数。",
@@ -701,7 +850,6 @@
           "id",
           "mode",
           "model",
-          "temperature",
           "timeout_seconds",
           "context_window_tokens",
           "max_output_tokens",
@@ -709,12 +857,32 @@
           "tokens_per_image",
           "context_safety_margin_tokens"
         ],
+        "then": {
+          "properties": {
+            "protocol": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
         "title": "LLMProfileSettings",
         "type": "object"
       },
       "LLMProfileSettingsResponse": {
         "additionalProperties": false,
         "description": "设置公开投影隐藏已有凭据，并说明是否已配置。",
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "real"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
         "properties": {
           "api_key_configured": {
             "title": "Api Key Configured",
@@ -729,7 +897,7 @@
                 "type": "null"
               }
             ],
-            "description": "真实模型的 OpenAI 兼容 API 基地址。",
+            "description": "填写所选协议的 SDK 基地址，例如 Responses 的 https://api.openai.com/v1 或 Messages 的 https://api.anthropic.com。",
             "title": "服务地址"
           },
           "characters_per_token": {
@@ -778,10 +946,70 @@
             "title": "模型名称",
             "type": "string"
           },
-          "temperature": {
-            "description": "模型服务的 temperature 请求参数。",
-            "title": "生成温度",
-            "type": "number"
+          "protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "responses",
+                  "messages"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "真实模型必选。responses 使用 OpenAI Responses，messages 使用 Anthropic Messages。",
+            "title": "模型协议"
+          },
+          "request_parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "可选的公开请求体参数，例如 temperature、reasoning 或 thinking。留空沿用服务默认值。认证使用模型令牌。",
+            "propertyNames": {
+              "not": {
+                "enum": [
+                  "api_key",
+                  "authorization",
+                  "background",
+                  "base_url",
+                  "container",
+                  "conversation",
+                  "extra_body",
+                  "extra_headers",
+                  "extra_query",
+                  "headers",
+                  "input",
+                  "instructions",
+                  "max_completion_tokens",
+                  "max_output_tokens",
+                  "max_retries",
+                  "max_tokens",
+                  "max_tool_calls",
+                  "mcp_servers",
+                  "messages",
+                  "model",
+                  "output_version",
+                  "parallel_tool_calls",
+                  "previous_response_id",
+                  "prompt",
+                  "stream",
+                  "stream_options",
+                  "system",
+                  "timeout",
+                  "tool_choice",
+                  "tools",
+                  "truncation",
+                  "use_previous_response_id",
+                  "use_responses_api",
+                  "x-api-key"
+                ]
+              }
+            },
+            "title": "请求参数 JSON",
+            "type": "object",
+            "x-json-editor": true
           },
           "timeout_seconds": {
             "description": "每次模型调用的超时秒数。",
@@ -800,7 +1028,6 @@
           "id",
           "mode",
           "model",
-          "temperature",
           "timeout_seconds",
           "context_window_tokens",
           "max_output_tokens",
@@ -809,6 +1036,16 @@
           "context_safety_margin_tokens",
           "api_key_configured"
         ],
+        "then": {
+          "properties": {
+            "protocol": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol"
+          ]
+        },
         "title": "LLMProfileSettingsResponse",
         "type": "object"
       },
@@ -1432,11 +1669,11 @@
           }
         },
         "required": [
-          "max_cycles",
-          "max_tool_calls_per_round",
-          "model_response_max_attempts",
           "model_call_max_attempts",
-          "tool_call_timeout_seconds"
+          "model_response_max_attempts",
+          "max_tool_calls_per_round",
+          "tool_call_timeout_seconds",
+          "max_cycles"
         ],
         "title": "PlanningSettings",
         "type": "object"
@@ -1805,6 +2042,8 @@
               "discriminator": {
                 "mapping": {
                   "image_artifact": "#/components/schemas/RunImageArtifactBlock",
+                  "reasoning_summary": "#/components/schemas/RunReasoningBlock",
+                  "reasoning_text": "#/components/schemas/RunReasoningBlock",
                   "text": "#/components/schemas/RunTextBlock"
                 },
                 "propertyName": "type"
@@ -1815,6 +2054,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/RunImageArtifactBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/RunReasoningBlock"
                 }
               ]
             },
@@ -2019,6 +2261,30 @@
           "type"
         ],
         "title": "RunLifecycleEvent",
+        "type": "object"
+      },
+      "RunReasoningBlock": {
+        "additionalProperties": false,
+        "description": "AI 消息中的可读思考正文或明确标记的摘要。",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "reasoning_text",
+              "reasoning_summary"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "RunReasoningBlock",
         "type": "object"
       },
       "RunSystemMessage": {
@@ -3303,7 +3569,7 @@
             "$ref": "#/components/schemas/LLMProfileSettings-Output"
           },
           "execution_protocol_version": {
-            "const": "13",
+            "const": "14",
             "title": "Execution Protocol Version",
             "type": "string"
           },

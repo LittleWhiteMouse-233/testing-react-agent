@@ -82,7 +82,6 @@ def model_snapshot() -> LLMProfileSettings:
         mode="scripted",
         model="deterministic",
         base_url=None,
-        temperature=0,
         timeout_seconds=60,
         context_window_tokens=32_768,
         max_output_tokens=2_048,
@@ -99,7 +98,7 @@ def run_environment_snapshot() -> RunEnvironmentSnapshot:
         execution=build_execution_settings(),
         prompt_fingerprints_by_task_type={TaskType.ACT: "act-v1", TaskType.JUDGE: "judge-v1", TaskType.GOAL: "goal-v1"},
         app_version="0.1.0",
-        execution_protocol_version="13",
+        execution_protocol_version="14",
     )
 
 
@@ -216,6 +215,38 @@ def test_run_environment_rejects_incomplete_or_invalid_task_type_configuration(
         snapshot[field_name] = configuration
     with pytest.raises(ValidationError):
         load_test_run_environment_snapshot(snapshot)
+
+
+def test_responses_projects_body_before_summary_in_native_order_without_mutating_history() -> None:
+    message = AIMessage(id="reply", response_metadata={"model_provider": "openai"}, content=[
+        {"type": "reasoning", "id": "rs1", "content": [{"type": "reasoning_text", "text": " first\nline "},
+                                                       {"type": "reasoning_text", "text": "second"}],
+         "summary": [{"type": "summary_text", "text": "redundant"}, {"type": "summary_text", "text": "also redundant"}],
+         "encrypted_content": "private"},
+        {"type": "text", "text": "answer"},
+        {"type": "reasoning", "id": "rs2", "summary": [{"type": "summary_text", "text": "summary"}]},
+        {"type": "reasoning", "id": "rs3", "summary": [], "encrypted_content": "private"},
+    ])
+    original = message.model_dump()
+    projected = project_run_message(message, protocol="responses").model_dump()
+    assert projected["content"] == [
+        {"type": "reasoning_text", "text": " first\nline "}, {"type": "reasoning_text", "text": "second"},
+        {"type": "text", "text": "answer"}, {"type": "reasoning_summary", "text": "summary"},
+    ]
+    assert message.model_dump() == original
+
+
+def test_messages_projects_only_readable_thinking_alongside_tool_calls() -> None:
+    message = AIMessage(id="reply", response_metadata={"model_provider": "anthropic"}, content=[
+        {"type": "thinking", "thinking": "", "signature": "private"},
+        {"type": "redacted_thinking", "data": "private"},
+        {"type": "thinking", "thinking": "visible", "signature": "private"},
+        {"type": "tool_use", "id": "call1", "name": "observe", "input": {}},
+    ], tool_calls=[{"id": "call1", "name": "observe", "args": {}}])
+    projected = project_run_message(message, protocol="messages").model_dump()
+    assert projected["content"] == [{"type": "reasoning_text", "text": "visible"}]
+    assert projected["tool_calls"] == [{"id": "call1", "name": "observe", "arguments": {}}]
+    assert "private" not in json.dumps(projected)
 
 
 def test_public_message_projection_never_serializes_image_base64() -> None:

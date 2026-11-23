@@ -12,7 +12,7 @@ export function runEvent(sequence: number, event: StoredRunEvent["event"]): Stor
 
 export function runReport(verdict: TestRunVerdict | null = "PASS"): TestRunReport {
   const profile = { id: "default", mode: "scripted" as const, model: "deterministic", base_url: null,
-    temperature: 0, timeout_seconds: 60, context_window_tokens: 32768, max_output_tokens: 2048,
+    timeout_seconds: 60, context_window_tokens: 32768, max_output_tokens: 2048,
     characters_per_token: 1.5, tokens_per_image: 1024, context_safety_margin_tokens: 1024 };
   const status = verdict === "PASS" ? "passed" : verdict === "FAIL" ? "failed" : verdict === "BLOCKED" ? "blocked" : verdict === "CANCELLED" ? "cancelled" : "running";
   return {
@@ -35,7 +35,7 @@ export function runReport(verdict: TestRunVerdict | null = "PASS"): TestRunRepor
         execution_model: profile, prompt_fingerprints_by_task_type: { act: "act-v1", judge: "judge-v1", goal: "goal-v1" },
         execution: { max_cycles_by_task_type: { act: 30, judge: 10, goal: 10 }, goal_max_failures: 10,
           max_tool_calls_per_round: 1, repeatable_tools: [], tool_call_timeout_seconds: 120, image_history_rounds: 3, model_call_max_attempts: 3, model_response_max_attempts: 3 },
-        app_version: "0.1.0", execution_protocol_version: "13" },
+        app_version: "0.1.0", execution_protocol_version: "14" },
       task_runs: [{ id: taskRunId, test_run_id: runId, test_task_id: runId, sequence: 1, status, cycle_count: 2,
         started_at: createdAt, finished_at: verdict ? "2026-09-14T02:23:47Z" : null,
         result: verdict ? { summary: "已根据截图检查版本号", reason_code: verdict === "CANCELLED" ? "user_cancelled" : verdict === "BLOCKED" ? "tool_failed" : verdict === "FAIL" ? "assertion_failed" : "completed" } : null }]

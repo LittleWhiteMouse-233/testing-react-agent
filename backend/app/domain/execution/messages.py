@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +31,18 @@ RunContentBlock = Annotated[
 ]
 
 
+class RunReasoningBlock(BaseModel):
+    """AI 消息中的可读思考正文或明确标记的摘要。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    type: Literal["reasoning_text", "reasoning_summary"]
+    text: str
+
+
+RunAIContentBlock = Annotated[RunTextBlock | RunImageArtifactBlock | RunReasoningBlock, Field(discriminator="type")]
+ContentBlockT = TypeVar("ContentBlockT")
+
+
 class RunToolCall(BaseModel):
     """模型发出的已解析调用，审计保留模型提供的原始名称和标识。"""
 
@@ -50,27 +62,27 @@ class RunInvalidToolCall(BaseModel):
     error: str | None
 
 
-class RunMessageBase(BaseModel):
+class RunMessageBase(BaseModel, Generic[ContentBlockT]):
     """所有公开 Run Message 共享的身份与内容。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     message_id: MessageId
-    content: list[RunContentBlock]
+    content: list[ContentBlockT]
 
 
-class RunSystemMessage(RunMessageBase):
+class RunSystemMessage(RunMessageBase[RunContentBlock]):
     """TaskAgent 实际使用的系统指令公开投影。"""
 
     role: Literal["system"] = "system"
 
 
-class RunHumanMessage(RunMessageBase):
+class RunHumanMessage(RunMessageBase[RunContentBlock]):
     """用户/运行时上下文和截图观察的公开投影。"""
 
     role: Literal["human"] = "human"
 
 
-class RunAIMessage(RunMessageBase):
+class RunAIMessage(RunMessageBase[RunAIContentBlock]):
     """模型回复及其工具调用事实的公开投影。"""
 
     role: Literal["ai"] = "ai"
@@ -78,7 +90,7 @@ class RunAIMessage(RunMessageBase):
     invalid_tool_calls: list[RunInvalidToolCall]
 
 
-class RunToolMessage(RunMessageBase):
+class RunToolMessage(RunMessageBase[RunContentBlock]):
     """框架工具执行结果的公开投影。"""
 
     role: Literal["tool"] = "tool"

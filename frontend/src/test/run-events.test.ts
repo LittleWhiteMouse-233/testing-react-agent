@@ -76,6 +76,11 @@ const validEventBranches = [
       message_id: "message-2",
       content: [{ type: "text", text: "System message" }]
     }
+  },
+  {
+    type: "message.appended", test_run_id: RUN_ID, task_run_id: TASK_RUN_ID,
+    message: { role: "ai", message_id: "model-reply", tool_calls: [], invalid_tool_calls: [],
+      content: [{ type: "reasoning_text", text: "观察" }, { type: "reasoning_summary", text: "摘要" }] }
   }
 ];
 
@@ -97,6 +102,11 @@ describe("parseStoredRunEvent", () => {
     ["sequence", { ...lifecycleEvent(), sequence: 0 }],
     ["discriminator", storedRunEvent({ test_run_id: RUN_ID, task_run_id: null })],
     ["unknown discriminator", storedRunEvent({ type: "unknown", test_run_id: RUN_ID, task_run_id: null })],
+    ["reasoning on a tool receipt", storedRunEvent({
+      type: "message.appended", test_run_id: RUN_ID, task_run_id: TASK_RUN_ID,
+      message: { role: "tool", message_id: "receipt", name: "inspect", status: "success", tool_call_id: "call1",
+        content: [{ type: "reasoning_text", text: "invalid" }] }
+    })],
     ["event branch", storedRunEvent({ type: "cycle.started", test_run_id: RUN_ID, task_run_id: null })],
     ["envelope additional property", { ...lifecycleEvent(), unexpected: true }],
     ["event additional property", storedRunEvent({

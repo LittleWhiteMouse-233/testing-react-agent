@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import threading
 import tomllib
@@ -20,12 +21,27 @@ def settings_service(root: Path):
         "planning_model_id": "default", "execution_model_id": "default",
     })
     configuration["llm"]["profiles"][0].update(
-        mode="real", base_url="https://model.invalid/v1", api_key="old-test-secret",
+        mode="real", protocol="responses", base_url="https://model.invalid/v1", api_key="old-test-secret",
     )
     config_path = write_app_config(root, configuration)
     case_lock = CaseLock()
     service = config.SettingsService(config.get_settings(config_path), case_lock)
     return service, case_lock, config_path
+
+
+async def test_protocol_parameters_round_trip_as_json_in_toml_and_objects_in_snapshots(tmp_path: Path) -> None:
+    service, _, config_path = settings_service(tmp_path)
+    original = service.current.llm.profiles[0]
+    draft = service.current.model_dump()
+    parameters = {"thinking": {"type": "adaptive"}, "vendor": [True, None, "多行\n文字"], "temperature": 0}
+    draft["llm"]["profiles"][0].update(protocol="messages", request_parameters=parameters)
+    await service.update(config.SettingsContent[LLMProfileSettings].model_validate(draft), version=service.version)
+    assert original.protocol == "responses" and not original.request_parameters
+    stored = tomllib.loads(config_path.read_text(encoding="utf-8"))["llm"]["profiles"][0]
+    assert json.loads(stored["request_parameters"]) == parameters
+    reloaded = config.get_settings(config_path).llm.profiles[0]
+    assert reloaded.protocol == "messages" and reloaded.model_dump()["request_parameters"] == parameters
+    assert reloaded.api_key == original.api_key and not service.restart_required
 
 
 async def test_planning_and_discovery_settings_update_without_restart(tmp_path: Path) -> None:

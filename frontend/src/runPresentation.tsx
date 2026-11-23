@@ -146,11 +146,15 @@ export function RunEventContent({ stored, collapseImages = false }: { stored: St
       <div className="message-meta"><span className={"event-role role-" + message.role}>{message.role}</span><span className="mono">{message.message_id}</span>
         {message.role === "tool" && <><span>{message.name}</span><span>{message.status}</span><span className="mono">↳ {message.tool_call_id}</span></>}
       </div>
-      {message.content.map((block, index) => block.type === "text"
-        ? <MessageText key={index} text={block.text} />
-        : collapseImages ? <details key={index} className="message-block image-block"><summary>图片 <span className="mono">{block.artifact_id}</span></summary>
+      {message.content.map((block, index) => {
+        if (block.type === "text") return <MessageText key={index} text={block.text} />;
+        if (block.type !== "image_artifact") return <details key={index} className="reasoning-block">
+          <summary>{block.type === "reasoning_summary" ? "思考摘要" : "思考内容"}</summary><div>{block.text}</div>
+        </details>;
+        return collapseImages ? <details key={index} className="message-block image-block"><summary>图片 <span className="mono">{block.artifact_id}</span></summary>
           <Image width={180} src={artifactUrl(block.artifact_id)} fallback={imageUnavailableUrl} alt={`图片 ${block.artifact_id}`} />
-        </details> : <Image key={index} width={180} src={artifactUrl(block.artifact_id)} fallback={imageUnavailableUrl} alt={`图片 ${block.artifact_id}`} />)}
+        </details> : <Image key={index} width={180} src={artifactUrl(block.artifact_id)} fallback={imageUnavailableUrl} alt={`图片 ${block.artifact_id}`} />;
+      })}
       {message.role === "ai" && message.tool_calls.map((call, index) => <details className="tool-call" key={index}>
         <summary>{call.name || "缺少工具名称"} <span className="mono">{call.id || "缺少调用 ID"}</span></summary><pre>{JSON.stringify(call.arguments, null, 2)}</pre>
       </details>)}
